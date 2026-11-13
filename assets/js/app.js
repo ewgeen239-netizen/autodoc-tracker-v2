@@ -6,7 +6,7 @@
 'use strict';
 
 const C = window.Core, CFG = window.APP_CONFIG;
-const APP_VERSION = '20261105.1643';                                  // ставит tools/bump_version.py
+const APP_VERSION = '20261113.1242';                                  // ставит tools/bump_version.py
 // Скрипт Telegram создаёт WebApp и в обычном браузере — тогда это пустышка
 // версии 6.0. Работаем с ним только внутри Telegram, где есть подписанный initData.
 const TG_RAW = window.Telegram && window.Telegram.WebApp;
@@ -667,8 +667,17 @@ async function homeRank() {
 // входе на вкладку и возврате в приложение, и введённое не должно теряться.
 // f/o/p === null — поле не трогали, берём из графика.
 // ok — ключ записи, которую уже подтвердили вторым нажатием, несмотря на предупреждения.
-const qa = { mode: 'today', day: '', f: null, o: null, p: '', ok: '' };
-const qaReset = () => { qa.f = qa.o = null; qa.p = ''; qa.ok = ''; };
+// h — часы в сумме, если вписаны руками: важнее, чем разница начала и конца.
+const qa = { mode: 'today', day: '', f: null, o: null, p: '', h: '', ok: '' };
+const qaReset = () => { qa.f = qa.o = null; qa.p = qa.h = ''; qa.ok = ''; };
+// «8», «7,5», «7.5», «7:30» → часы; пусто — null, мусор — NaN.
+function qaHours(v) {
+  v = String(v || '').trim().replace(',', '.');
+  if (!v) return null;
+  const m = v.match(/^(\d{1,2}):([0-5]?\d)?$/);
+  if (m) return +m[1] + (+m[2] || 0) / 60;
+  return /^\d{1,2}(\.\d{0,2})?$/.test(v) ? parseFloat(v) : NaN;   // «7,» пока печатаешь — уже 7
+}
 const spanOf = day => { const p = plan(day.slice(0, 7)); return (p && p.days[+day.slice(8)]) || null; };
 // «Сегодняшняя» — последняя смена с таким началом, которая уже началась; «Вчерашняя» — сутками раньше.
 const qaAuto = f => C.startedShiftDay(f, new Date(), qa.mode === 'yesterday' ? 1 : 0);
@@ -764,7 +773,8 @@ function renderForm() {
       <label class="field"><span>${T('Конец', 'Koniec')}</span><input class="in" type="time" id="qa-o" value="${o}" data-in="qa"></label>
     </div>
     <div class="qa-when" id="qa-when" aria-live="polite"></div>
-    <div class="dur" id="qa-dur"></div>
+    <label class="dur"><span class="dur-t"><b>${T('Часов в сумме', 'Godzin łącznie')}</b><small id="qa-dur"></small></span>
+      <input class="in in-h" type="text" inputmode="decimal" autocomplete="off" maxlength="5" id="qa-h" value="${esc(qa.h)}" placeholder="0" data-in="qa" aria-label="${T('Часов в сумме', 'Godzin łącznie')}"></label>
     <label class="field"><span>${T('Пики, штук', 'Piki, sztuk')}</span><input class="in" type="number" inputmode="numeric" min="1" max="100000" id="qa-p" value="${esc(qa.p)}" placeholder="380" data-in="qa"></label>
     <div class="preview" id="qa-prev" hidden></div>
     <button class="btn btn-acc btn-wide" id="qa-save" data-act="qa-save">${T('Сохранить смену', 'Zapisz zmianę')}</button>`;
@@ -779,14 +789,20 @@ function qaUpdate(ev) {
   if (id === 'qa-f') qa.f = f;
   if (id === 'qa-o') qa.o = o;
   if (id === 'qa-p') qa.p = $('qa-p').value;
+  if (id === 'qa-h') { const el = $('qa-h'), v = el.value.replace(/[^\d.,:]/g, ''); if (v !== el.value) el.value = v; qa.h = v; }
   if (qa.mode !== 'custom') { const fix = qaAuto(f || null); if (fix !== d.value) d.value = fix; }
   const chk = f && o ? qaCheck(d.value, f, o) : null;
   $('qa-when').innerHTML = chk ? `<b>${T('Смена', 'Zmiana')}: ${esc(chk.when)}</b>${chk.block ? `<p class="bad">${esc(chk.block)}</p>` : ''}${chk.warn.map(w => `<p>${esc(w)}</p>`).join('')}${(chk.alt || []).map(x => `<button class="link" data-act="qa-day" data-v="${x}">${T('Записать на', 'Zapisz na')} ${esc(dayName(x))}</button>`).join('')}` : '';
   $('qa-when').className = `qa-when${chk && (chk.block || chk.warn.length) ? ' warn' : ''}`;
-  const min = C.minutesBetween(f, o), hrs = min / 60, p = Number($('qa-p').value);
-  $('qa-dur').innerHTML = min ? `<span>${T('Отработано', 'Przepracowano')}</span><b>${Math.floor(min / 60)} ${T('ч', 'h')} ${String(min % 60).padStart(2, '0')} min</b>` : '';
+  const min = C.minutesBetween(f, o), hh = qaHours(qa.h), p = Number($('qa-p').value);
+  const span = min ? `${Math.floor(min / 60)} ${T('ч', 'h')} ${String(min % 60).padStart(2, '0')} min` : '';
+  const hOk = hh > 0 && hh <= 16, hrs = hOk ? hh : min / 60;
+  $('qa-h').classList.toggle('bad', hh !== null && !hOk);
+  $('qa-dur').textContent = hh !== null && !hOk ? T('больше 0 и до 16, например 7,5', 'więcej niż 0 i do 16, np. 7,5')
+    : hOk ? (span ? T(`вписано вручную, по времени ${span}`, `wpisane ręcznie, wg godzin ${span}`) : T('вписано вручную', 'wpisane ręcznie'))
+    : span ? T(`по времени ${span}`, `wg godzin ${span}`) : T('или впиши сам', 'albo wpisz sam');
   const box = $('qa-prev');
-  if (!p || !min) { box.hidden = true; return; }
+  if (!p || !hrs) { box.hidden = true; return; }
   const c = C.calc(STATE.curSt, p, hrs);
   box.hidden = false;
   box.innerHTML = `<div><span>${T('Темп', 'Tempo')}</span><b>${h1(c.pph)}</b></div><div><span>${T('Норма', 'Norma')}</span><b>${int(c.norm)}</b></div><div><span>${T('Сверх', 'Ponad')}</span><b>${int(c.above)}</b></div>
@@ -796,12 +812,13 @@ function qaUpdate(ev) {
 function qaSave() {
   const f = $('qa-f').value, o = $('qa-o').value, p = Math.round(Number($('qa-p').value)), btn = $('qa-save');
   const day = qa.mode === 'custom' ? $('qa-d').value : qaAuto(f);
-  const min = C.minutesBetween(f, o);
+  const min = C.minutesBetween(f, o), hh = qaHours($('qa-h').value);
   const fail = t => { btn.textContent = t; btn.classList.add('err'); haptic.err(); setTimeout(() => { btn.textContent = T('Сохранить смену', 'Zapisz zmianę'); btn.classList.remove('err'); }, 1400); };
   if (!RE_DAY.test(day)) return fail(T('Укажи дату', 'Podaj datę'));
-  if (!min || min > 16 * 60) return fail(T('Проверь время смены', 'Sprawdź godziny zmiany'));
+  if (hh !== null ? !(hh > 0 && hh <= 16) : !min || min > 16 * 60) return fail(T(hh !== null ? 'Проверь часы' : 'Укажи время или часы', hh !== null ? 'Sprawdź godziny' : 'Podaj godziny zmiany'));
+  const hours = Math.round((hh !== null ? hh : min / 60) * 100) / 100;
   if (!(p > 0 && p <= 100000)) return fail(T('Укажи пики', 'Podaj piki'));
-  const chk = qaCheck(day, f, o), key = [day, f, o, p, STATE.curSt].join('|');
+  const chk = qaCheck(day, f, o), key = [day, f, o, hours, p, STATE.curSt].join('|');
   if (chk && chk.block) return fail(T('Смена ещё не началась', 'Zmiana jeszcze się nie zaczęła'));
   if (chk && chk.warn.length && qa.ok !== key) {
     qa.ok = key; haptic.err();
@@ -811,7 +828,7 @@ function qaSave() {
   }
   qaReset();
   const now = new Date();
-  DB.entries.push({ id: Date.now(), station: STATE.curSt, shiftDate: day, peaks: p, hours: Math.round(min / 60 * 100) / 100, from: f, to: o,
+  DB.entries.push({ id: Date.now(), station: STATE.curSt, shiftDate: day, peaks: p, hours, from: min ? f : '', to: min ? o : '',
     addedAt: now.toTimeString().slice(0, 5) });
   save(); haptic.ok();
   btn.textContent = T('Сохранено', 'Zapisano'); btn.classList.add('ok');
