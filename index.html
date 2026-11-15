@@ -10,12 +10,12 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Fira+Sans+Extra+Condensed:wght@500;600;700;800&family=Golos+Text:wght@400;500;600;700&display=swap">
-<link rel="stylesheet" href="assets/css/app.css?v=20261113.1242">
+<link rel="stylesheet" href="assets/css/app.css?v=20261115.1641">
 <script src="https://telegram.org/js/telegram-web-app.js"></script>
-<script src="assets/js/config.js?v=20261113.1242" defer></script>
-<script src="assets/js/core.js?v=20261113.1242" defer></script>
-<script src="assets/js/slip.js?v=20261113.1242" defer></script>
-<script src="assets/js/app.js?v=20261113.1242" defer></script>
+<script src="assets/js/config.js?v=20261115.1641" defer></script>
+<script src="assets/js/core.js?v=20261115.1641" defer></script>
+<script src="assets/js/slip.js?v=20261115.1641" defer></script>
+<script src="assets/js/app.js?v=20261115.1641" defer></script>
 </head>
 <body data-team="dark">
 
@@ -160,6 +160,8 @@
         <button data-act="go" data-to="rates"><span>📊</span><b data-pl="Tabele stawek">Таблицы ставок</b><small data-pl="wszystkie 12 stanowisk, twoje na górze">все 12 станций, свои — сверху</small></button>
         <button data-act="go" data-to="bhp"><span>🦺</span><b data-pl="BHP i zasady magazynu">BHP и правила склада</b><small data-pl="nóż, chemia, odzież">нож, химия, одежда</small></button>
         <button data-act="go" data-to="notes"><span>📝</span><b data-pl="Notatki">Заметки</b><small data-pl="tylko na tym telefonie">только на этом телефоне</small></button>
+        <button data-act="go" data-to="box"><span>📮</span><b data-pl="Skrzynka">Скринька</b><small data-pl="pomysły, czego brakuje, błędy, skargi">идеи, чего не хватает, ошибки, жалобы</small></button>
+        <button data-act="go" data-to="boxadm" id="more-boxadm" hidden><span>🗳</span><b data-pl="Skrzynka: administrator">Скринька: администратор</b><small id="boxadm-sub" data-pl="propozycje i skargi wszystkich">предложения и жалобы всех</small></button>
         <button data-act="go" data-to="profile"><span>⚙️</span><b data-pl="Profil i ustawienia">Профиль и настройки</b><small data-pl="język, imię, motyw, dane">язык, имя, тема, данные</small></button>
       </div>
     </section>
@@ -178,6 +180,8 @@
     <section class="page sub" id="p-notes"><h1 class="pg-h" data-pl="Notatki">Заметки</h1>
       <div class="note-new"><textarea id="note-in" rows="2" maxlength="500" placeholder="Например: в пятницу сдать бейдж на продление" data-pl-ph="Np.: w piątek oddać identyfikator do przedłużenia"></textarea><button class="btn btn-acc" data-act="note-add" data-pl="Zapisz">Сохранить</button></div>
       <div id="notes-list" class="list"></div></section>
+    <section class="page sub" id="p-box"><h1 class="pg-h" data-pl="Skrzynka">Скринька</h1><div id="box"></div></section>
+    <section class="page sub" id="p-boxadm"><h1 class="pg-h" data-pl="Skrzynka: administrator">Скринька: администратор</h1><div id="boxadm"></div></section>
     <section class="page sub" id="p-profile"><h1 class="pg-h" data-pl="Profil i ustawienia">Профиль и настройки</h1><div id="profile-form"></div></section>
   </main>
 

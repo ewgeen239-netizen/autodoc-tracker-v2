@@ -308,6 +308,33 @@ class Store:
         rows = self._get(table, {"uid": f"eq.{uid}", "month": f"eq.{month}", "select": select, "limit": "1"})
         return rows[0] if rows else None
 
+    # ── админы и скринька ──
+    def sync_admins(self, ids):
+        """Edge Function узнаёт админов из этой таблицы: кладём ADMIN_TELEGRAM_IDS, лишних убираем."""
+        ids = sorted({str(i) for i in ids})
+        if ids:
+            r = self.s.post(f"{self.url}/rest/v1/admins", json=[{"uid": i} for i in ids],
+                            headers=self._h(True, "resolution=merge-duplicates,return=minimal"), timeout=self.timeout)
+            r.raise_for_status()
+        r = self.s.delete(f"{self.url}/rest/v1/admins",
+                          params={"uid": f"not.in.({','.join(ids)})"} if ids else {"uid": "not.is.null"},
+                          headers=self._h(), timeout=self.timeout)
+        r.raise_for_status()
+
+    def feedback(self, status=None, limit=10):
+        p = {"select": "id,kind,body,anon,name,username,status,seen,created_at", "order": "created_at.desc", "limit": str(limit)}
+        if status:
+            p["status"] = f"eq.{status}"
+        return self._get("feedback", p)
+
+    def feedback_counts(self):
+        out = {"all": 0, "unseen": 0, "new": 0, "work": 0, "done": 0, "rejected": 0}
+        for r in self._get("feedback", {"select": "status,seen", "limit": "10000"}):
+            out["all"] += 1
+            out[r["status"]] = out.get(r["status"], 0) + 1
+            out["unseen"] += 0 if r.get("seen") else 1
+        return out
+
     def mark_all_rebuild(self):
         r = self.s.patch(f"{self.url}/rest/v1/bot_users", params={"team": "not.is.null"}, json={"rebuild": True},
                          headers=self._h(True, "return=minimal"), timeout=self.timeout)

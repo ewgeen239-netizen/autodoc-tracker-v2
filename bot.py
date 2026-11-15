@@ -622,6 +622,30 @@ def person_kb(uid, month=None):
     return kb
 
 
+BOX_KIND = {"idea": "💡 Идея", "missing": "🧩 Не хватает", "bug": "🐞 Ошибка", "complaint": "⚠️ Жалоба"}
+
+
+@bot.message_handler(commands=["box"])
+def cmd_box(m):
+    """/box — что нового в скриньке. Разбирать — во вкладке администратора в трекере."""
+    if not admin_only(m) or not need_store(m):
+        return
+    try:
+        c = STORE.feedback_counts()
+        fresh = STORE.feedback(status="new", limit=8)
+    except Exception as e:
+        return send(m.chat.id, f"⚠️ База недоступна: {esc(e)}\nПроверь, что schema.sql выполнен (таблица feedback).")
+    lines = [f"📮 <b>Скринька</b>: новых {c['new']}, в работе {c['work']}, выполнено {c['done']}, отклонено {c['rejected']}"
+             + (f"\nНе открыты: {c['unseen']}" if c["unseen"] else "")]
+    for r in fresh:
+        who = "аноним" if r.get("anon") else esc(r.get("name") or "без имени") + (f" @{esc(r['username'])}" if r.get("username") else "")
+        body = r["body"] if len(r["body"]) <= 160 else r["body"][:159] + "…"
+        lines.append(f"\n{'🔸' if not r.get('seen') else '▫️'} #{r['id']} {BOX_KIND.get(r['kind'], '')} · {who}\n{esc(body)}")
+    if not fresh:
+        lines.append("\nНовых записей нет.")
+    send(m.chat.id, "\n".join(lines), back_kb(app_btn("🗳 Открыть скриньку", "boxadm")))
+
+
 @bot.message_handler(commands=["users", "who"])
 def cmd_users(m):
     """/users [имя | @ник | кусок ID] — люди из базы с их Telegram ID."""
@@ -950,6 +974,8 @@ ADMIN_HELP = (
     "/pfix &lt;№&gt; &lt;станция|пики [часы]|del|back&gt; [тихо] — исправить запись из /peaks: рейтинг сразу, телефон — при открытии\n"
     "/msg &lt;id|имя&gt; [текст] — личное сообщение от бота, с предпросмотром\n"
     "Перешли боту сообщение человека — бот пришлёт его ID (если тот не скрыл пересылку)\n\n"
+    "<b>Скринька</b>\n"
+    "/box — новые идеи и жалобы и кнопка во вкладку администратора: статус, реакция, ответ, удаление\n\n"
     "<b>Прочее</b>\n"
     "/stats, /broadcast текст, /shift_add, /shift_del, /shift_who, /id"
 )
@@ -1510,7 +1536,7 @@ def setup():
                       BotCommand("nsend", "Сообщение смене / группе"), BotCommand("ntest", "Тест оповещений себе"),
                       BotCommand("npause", "Пауза рассылки"), BotCommand("nresume", "Вернуть рассылку"),
                       BotCommand("users", "Люди и их ID"), BotCommand("peaks", "Пики человека"),
-                      BotCommand("pfix", "Исправить запись пиков"), BotCommand("msg", "Написать человеку"), BotCommand("nuser", "Профиль человека"), BotCommand("rebuild", "Пересобрать графики"),
+                      BotCommand("pfix", "Исправить запись пиков"), BotCommand("msg", "Написать человеку"), BotCommand("box", "Скринька: идеи и жалобы"), BotCommand("nuser", "Профиль человека"), BotCommand("rebuild", "Пересобрать графики"),
                       BotCommand("check", "Проверка подтверждения аккаунтов"), BotCommand("stats", "Статистика"), BotCommand("broadcast", "Рассылка всем")]
         for aid in ADMIN_IDS:
             try:
@@ -1524,6 +1550,10 @@ def setup():
 if __name__ == "__main__":
     setup()
     if STORE.ok():
+        try:                                   # Edge Function берёт админов отсюда — для вкладки скриньки
+            STORE.sync_admins(ADMIN_IDS)
+        except Exception as e:
+            print("admins:", e, "— выполни schema.sql (таблица admins)")
         threading.Thread(target=notifier, daemon=True).start()
         print("🔔 Оповещения включены")
     else:

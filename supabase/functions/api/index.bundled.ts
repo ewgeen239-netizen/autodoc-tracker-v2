@@ -15,10 +15,14 @@
 //   paydays  — сколько человек отметили какую дату: из этого прогноз зарплаты
 //   indirect — премия Indirect за месяц: сумма и часы (без имени в выдаче)
 //   indirect_stats — средняя ставка Indirect за час по складу
+//   box_add  — скринька: идея, «не хватает», ошибка или жалоба (админам уходит сообщение)
+//   box_mine — свои записи скриньки со статусом и ответом
+//   box_list, box_set, box_del — только админ: все записи, статус/реакция/ответ, удаление
 // GET ?ics=<token> — лента смен для календаря телефона.
 //
 // Deploy:  supabase functions deploy api --no-verify-jwt
-// Secrets: BOT_TOKEN, PROJECT_URL, SERVICE_ROLE_KEY, [BOT_TOKENS], [PUB_SALT], [ALLOWED_ORIGINS]
+// Secrets: BOT_TOKEN, PROJECT_URL, SERVICE_ROLE_KEY, [BOT_TOKENS], [PUB_SALT], [ALLOWED_ORIGINS],
+//          [ADMIN_IDS] (через запятую; иначе берутся из таблицы admins, её заполняет бот), [APP_URL]
 
 // ── ics.ts встроен сюда: редактор Supabase в браузере принимает один файл ──
 // Календарная лента смен (iCalendar, RFC 5545). Чистая сборка текста без
@@ -177,6 +181,8 @@ const PUB_SALT = Deno.env.get("PUB_SALT") ?? SERVICE_KEY;          // соль �
 const ORIGINS = (Deno.env.get("ALLOWED_ORIGINS") ?? "*").split(",").map(s => s.trim()).filter(Boolean);
 const MAX_AGE_SEC = 24 * 60 * 60;
 const TEAMS = ["dark", "orange", "green"];
+const APP_URL = (Deno.env.get("APP_URL") ?? "https://ewgeen239-netizen.github.io/autodoc-tracker-v2/").replace(/\/?$/, "/");
+const ENV_ADMINS = (Deno.env.get("ADMIN_IDS") ?? "").split(",").map(s => s.trim()).filter(s => /^\d+$/.test(s));
 
 const enc = new TextEncoder();
 
@@ -248,6 +254,51 @@ function tooFast(key: string, ms: number): boolean {
   return false;
 }
 
+// Админы: из секрета ADMIN_IDS и таблицы admins (бот кладёт туда ADMIN_TELEGRAM_IDS при старте).
+let adminCache = { at: 0, ids: new Set<string>() };
+async function adminIds(): Promise<Set<string>> {
+  if (Date.now() - adminCache.at > 60_000 || !adminCache.ids.size) {   // пусто — бот ещё не записал, спросим снова
+    const ids = new Set(ENV_ADMINS);
+    try { const r = await db("admins?select=uid&limit=100"); if (r.ok) for (const x of await r.json()) ids.add(String(x.uid)); } catch { /* только секрет */ }
+    adminCache = { at: Date.now(), ids };
+  }
+  return adminCache.ids;
+}
+const isAdmin = async (uid: string) => (await adminIds()).has(uid);
+
+// Сообщение от бота. Не дошло — не страшно: запись уже в базе.
+const escH = (v: unknown) => String(v ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+async function tgSend(chat: string, text: string, tab = ""): Promise<boolean> {
+  if (!BOT_TOKEN) return false;
+  try {
+    const r = await fetch(`https://api.telegram.org/bot${BOT_TOKEN}/sendMessage`, {
+      method: "POST", signal: AbortSignal.timeout(4000), headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ chat_id: chat, text: text.slice(0, 4000), parse_mode: "HTML", disable_web_page_preview: true,
+        ...(tab ? { reply_markup: { inline_keyboard: [[{ text: "📱 Открыть в трекере", web_app: { url: APP_URL + "#" + tab } }]] } } : {}) }),
+    });
+    return r.ok;
+  } catch { return false; }
+}
+
+// ── скринька ──
+const BOX_KIND: Record<string, string> = { idea: "💡 Идея", missing: "🧩 Не хватает", bug: "🐞 Ошибка", complaint: "⚠️ Жалоба" };
+const BOX_STATUS: Record<string, string> = { new: "🆕 Новое", work: "🔧 В работе", done: "✅ Выполнено", rejected: "🚫 Отклонено" };
+const BOX_REACT = ["👍", "❤️", "🔥", "🤝", "🤔", "👀"];
+const BOX_DAY_LIMIT = 5;
+const BOX_COLS = "id,kind,body,anon,status,reaction,reply,created_at,updated_at";
+// Текст с переносами строк: без управляющих символов, не больше двух пустых строк подряд.
+const cleanText = (v: unknown, max: number) => String(v ?? "").replace(/\r/g, "").replace(/[\u0000-\u0009\u000b-\u001f\u007f]/g, "")
+  .replace(/\n{3,}/g, "\n\n").trim().slice(0, max);
+const short = (t: string, n: number) => t.length > n ? t.slice(0, n - 1) + "…" : t;
+type BoxRow = { id: number; uid: string; name: string | null; username: string | null; team: string | null; grp: string | null;
+  kind: string; body: string; anon: boolean; status: string; reaction: string | null; reply: string | null;
+  reply_by: string | null; seen: boolean; created_at: string; updated_at: string };
+// Админу: у анонимных записей нет ни имени, ни id, ни смены.
+const boxForAdmin = (r: BoxRow) => {
+  const { uid, ...o } = r;
+  return r.anon ? { ...o, name: null, username: null, team: null, grp: null } : { ...o, uid };
+};
+
 const num = (v: unknown, lo: number, hi: number) => { const n = Number(v); return Number.isFinite(n) ? Math.min(hi, Math.max(lo, n)) : lo; };
 const clean = (v: unknown, max: number) => String(v ?? "").replace(/[\u0000-\u001f<>]/g, "").trim().slice(0, max);
 
@@ -297,7 +348,7 @@ Deno.serve(async (req) => {
   }
   const uid = String(user.id);
   const action = String(body.action ?? "");
-  if (tooFast(`${uid}:${action}`, action === "hello" ? 300 : 1000)) return json({ error: "slow down" }, 429);
+  if (tooFast(`${uid}:${action}`, action === "hello" || action === "box_set" ? 300 : 1000)) return json({ error: "slow down" }, 429);
 
   try {
     switch (action) {
@@ -312,7 +363,7 @@ Deno.serve(async (req) => {
         });
         const r = await db(`bot_users?uid=eq.${uid}&select=team,grp,team_at,notify&limit=1`);
         const profile = r.ok ? (await r.json())[0] ?? null : null;
-        return json({ ok: true, uid, pub: await pubId(uid), profile });
+        return json({ ok: true, uid, pub: await pubId(uid), profile, admin: await isAdmin(uid) });
       }
 
       case "rank": {
@@ -489,6 +540,85 @@ Deno.serve(async (req) => {
           months[m] = { n: k, rate: r2(v.a / v.h), median: r2(k % 2 ? s[(k - 1) / 2] : (s[k / 2 - 1] + s[k / 2]) / 2), hours: Math.round(v.h) };
         }
         return json({ ok: true, months });
+      }
+
+      case "box_add": {
+        const kind = String(body.kind ?? "");
+        const text = cleanText(body.text, 1000);
+        if (!BOX_KIND[kind] || text.length < 3) return json({ error: "bad input" }, 422);
+        const since = new Date(Date.now() - 864e5).toISOString();
+        const lr = await db(`feedback?uid=eq.${uid}&created_at=gte.${encodeURIComponent(since)}&select=id&limit=${BOX_DAY_LIMIT}`);
+        if (lr.ok && (await lr.json()).length >= BOX_DAY_LIMIT) return json({ error: "limit", limit: BOX_DAY_LIMIT }, 429);
+        const pr = await db(`bot_users?uid=eq.${uid}&select=team,grp&limit=1`);
+        const prof = pr.ok ? (await pr.json())[0] ?? {} : {};
+        const anon = body.anon === true;
+        const row = { uid, kind, body: text, anon,
+          name: clean([user.first_name, user.last_name].filter(Boolean).join(" "), 60) || null,
+          username: clean(user.username, 40) || null, team: prof.team ?? null, grp: prof.grp ?? null };
+        const ins = await db(`feedback?select=${BOX_COLS}`, { method: "POST", headers: { Prefer: "return=representation" }, body: JSON.stringify(row) });
+        if (!ins.ok) return json({ error: "db" }, 500);
+        const item = (await ins.json())[0];
+        const who = anon ? "аноним" : `${escH(row.name || "без имени")}${row.username ? " @" + escH(row.username) : ""}${row.team ? ` · ${escH(String(row.team).toUpperCase())} ${escH(row.grp ?? "")}` : ""}`;
+        const msg = `📮 <b>Скринька</b> · ${BOX_KIND[kind]} #${item.id}\nот ${who}\n\n${escH(short(text, 1500))}`;
+        await Promise.all([...(await adminIds())].map(a => tgSend(a, msg, "boxadm")));
+        return json({ ok: true, item });
+      }
+
+      case "box_mine": {
+        const r = await db(`feedback?uid=eq.${uid}&select=${BOX_COLS}&order=created_at.desc&limit=50`);
+        return r.ok ? json({ ok: true, items: await r.json(), limit: BOX_DAY_LIMIT }) : json({ error: "db" }, 500);
+      }
+
+      case "box_list": {
+        if (!(await isAdmin(uid))) return json({ error: "forbidden" }, 403);
+        const st = String(body.status ?? "all");
+        const filt = BOX_STATUS[st] ? `&status=eq.${st}` : "";
+        const [lr, cr] = await Promise.all([
+          db(`feedback?select=*${filt}&order=created_at.desc&limit=200`),
+          db(`feedback?select=status,seen&limit=10000`),
+        ]);
+        if (!lr.ok || !cr.ok) return json({ error: "db" }, 500);
+        const counts: Record<string, number> = { all: 0, unseen: 0, new: 0, work: 0, done: 0, rejected: 0 };
+        for (const x of (await cr.json()) as { status: string; seen: boolean }[]) { counts.all++; counts[x.status] = (counts[x.status] ?? 0) + 1; if (!x.seen) counts.unseen++; }
+        const items = ((await lr.json()) as BoxRow[]).map(boxForAdmin);
+        const fresh = items.filter(x => !x.seen).map(x => x.id);      // прочитанными — только те, что админ увидел
+        if (fresh.length) await db(`feedback?id=in.(${fresh.join(",")})`, { method: "PATCH", headers: { Prefer: "return=minimal" }, body: JSON.stringify({ seen: true }) });
+        return json({ ok: true, items, counts });
+      }
+
+      case "box_set": {
+        if (!(await isAdmin(uid))) return json({ error: "forbidden" }, 403);
+        const id = Number(body.id);
+        if (!Number.isSafeInteger(id) || id < 1) return json({ error: "bad input" }, 422);
+        const gr = await db(`feedback?id=eq.${id}&select=*&limit=1`);
+        const was = gr.ok ? ((await gr.json())[0] as BoxRow | undefined) : undefined;
+        if (!was) return json({ error: "not found" }, 404);
+        const patch: Record<string, unknown> = {};
+        if (body.status !== undefined) { if (!BOX_STATUS[String(body.status)]) return json({ error: "bad input" }, 422); patch.status = String(body.status); }
+        if (body.reaction !== undefined) { const e = String(body.reaction); if (e && !BOX_REACT.includes(e)) return json({ error: "bad input" }, 422); patch.reaction = e || null; }
+        if (body.reply !== undefined) { const t = cleanText(body.reply, 1000); patch.reply = t || null; patch.reply_by = clean(user.first_name, 40) || null; }
+        const changed = Object.keys(patch).filter(k => k !== "reply_by" && (patch[k] ?? null) !== ((was as Record<string, unknown>)[k] ?? null));
+        if (!changed.length) return json({ ok: true, item: boxForAdmin(was), told: false });
+        const ur = await db(`feedback?id=eq.${id}&select=*`, { method: "PATCH", headers: { Prefer: "return=representation" }, body: JSON.stringify({ ...patch, seen: true, updated_at: new Date().toISOString() }) });
+        if (!ur.ok) return json({ error: "db" }, 500);
+        const now = (await ur.json())[0] as BoxRow;
+        let told = false;
+        if (body.quiet !== true) {
+          const lines = [`📮 <b>Ответ по скриньке</b> · ${BOX_KIND[now.kind] ?? ""}`, `<i>«${escH(short(now.body, 300))}»</i>`, ""];
+          if (changed.includes("status")) lines.push(`Статус: <b>${BOX_STATUS[now.status]}</b>`);
+          if (changed.includes("reaction") && now.reaction) lines.push(`Реакция администратора: ${now.reaction}`);
+          if (changed.includes("reply") && now.reply) lines.push(`\n💬 ${escH(now.reply)}`);
+          if (lines.length > 3) told = await tgSend(now.uid, lines.join("\n"), "box");
+        }
+        return json({ ok: true, item: boxForAdmin(now), told });
+      }
+
+      case "box_del": {
+        if (!(await isAdmin(uid))) return json({ error: "forbidden" }, 403);
+        const id = Number(body.id);
+        if (!Number.isSafeInteger(id) || id < 1) return json({ error: "bad input" }, 422);
+        const d = await db(`feedback?id=eq.${id}`, { method: "DELETE", headers: { Prefer: "return=minimal" } });
+        return d.ok ? json({ ok: true }) : json({ error: "db" }, 500);
       }
 
       default:

@@ -6,7 +6,7 @@
 'use strict';
 
 const C = window.Core, CFG = window.APP_CONFIG;
-const APP_VERSION = '20261113.1242';                                  // ставит tools/bump_version.py
+const APP_VERSION = '20261115.1641';                                  // ставит tools/bump_version.py
 // Скрипт Telegram создаёт WebApp и в обычном браузере — тогда это пустышка
 // версии 6.0. Работаем с ним только внутри Telegram, где есть подписанный initData.
 const TG_RAW = window.Telegram && window.Telegram.WebApp;
@@ -421,6 +421,7 @@ async function verifyAccount() {
     const unsafeId = String(TG.initDataUnsafe?.user?.id || '');
     if (hello.uid && (!unsafeId || unsafeId === String(hello.uid))) {
       STATE.verified = true; STATE.uid = String(hello.uid); STATE.pub = String(hello.pub || ''); STATE.server = true;
+      STATE.admin = hello.admin === true;
       STATE.verifyState = 'ok';
     } else STATE.verifyState = 'mismatch';
     return hello;
@@ -437,6 +438,7 @@ function verifyBanner() {
     ${bot ? `<button class="btn btn-ghost" data-act="open-bot">${T('Открыть бота', 'Otwórz bota')}</button>` : ''}</div>`;
 }
 function renderVerify() {
+  $('more-boxadm').hidden = !STATE.admin;
   const o = $('offline');
   if (STATE.verified) { o.hidden = true; o.innerHTML = ''; }
   else { o.hidden = false; o.innerHTML = verifyBanner(); }
@@ -1656,6 +1658,132 @@ function renderNotes() {
     : `<div class="empty">${T('Заметок нет.', 'Brak notatek.')}</div>`;
 }
 
+// ═════════════════════ СКРИНЬКА ═════════════════════
+// Работник пишет идею, чего не хватает, ошибку или жалобу — запись уходит в базу,
+// админам приходит сообщение от бота. Статус и ответ админа видны здесь же.
+const BOX_KIND = () => ({
+  idea:      ['💡', T('Идея', 'Pomysł'),         T('Что добавить в трекер или бота?', 'Co dodać do trackera albo bota?')],
+  missing:   ['🧩', T('Не хватает', 'Brakuje'),   T('Чего не хватает в работе с трекером?', 'Czego brakuje w trackerze?')],
+  bug:       ['🐞', T('Ошибка', 'Błąd'),          T('Что сломалось или считает неправильно? Где и когда?', 'Co nie działa albo liczy źle? Gdzie i kiedy?')],
+  complaint: ['⚠️', T('Жалоба', 'Skarga'),        T('Что случилось? Подробности помогут разобраться.', 'Co się stało? Szczegóły pomogą to wyjaśnić.')],
+});
+const BOX_STATUS = () => ({ new: T('Новое', 'Nowe'), work: T('В работе', 'W realizacji'), done: T('Выполнено', 'Zrobione'), rejected: T('Отклонено', 'Odrzucone') });
+const BOX_REACT = ['👍', '❤️', '🔥', '🤝', '🤔', '👀'];
+const BOX_MAX = 1000;
+const box = { kind: 'idea', text: '', anon: false, items: null, err: '', busy: false };
+const boxAdm = { filter: 'new', items: null, counts: null, err: '', notify: true, drafts: {}, delAsk: 0 };
+const boxWhen = iso => { const d = new Date(iso); return isNaN(d) ? '' : `${fmtD(C.iso(d))} ${d.toTimeString().slice(0, 5)}`; };
+const boxTag = k => { const x = BOX_KIND()[k] || BOX_KIND().idea; return `<span class="bx-kind">${x[0]} ${esc(x[1])}</span>`; };
+const boxSt = s => `<span class="bx-st ${s}">${esc(BOX_STATUS()[s] || s)}</span>`;
+
+function renderBox() {
+  const K = BOX_KIND(), n = box.text.trim().length;
+  if (!STATE.verified) {
+    $('box').innerHTML = `<div class="empty"><b>${T('Нужно подтверждение Telegram', 'Potrzebne potwierdzenie Telegrama')}</b>${T('Открой трекер кнопкой «Трекер» в боте — тогда запись дойдёт до администраторов.', 'Otwórz tracker przyciskiem «Tracker» w bocie — wtedy wpis trafi do administratorów.')}</div>`;
+    return;
+  }
+  $('box').innerHTML = `<div class="card bx-form">
+      <p class="hint" style="margin:0 0 12px">${T('Что добавить, чего не хватает, что сломалось. Администраторы читают каждую запись, ответ придёт сюда и сообщением от бота.', 'Co dodać, czego brakuje, co nie działa. Administratorzy czytają każdy wpis, odpowiedź przyjdzie tutaj i wiadomością od bota.')}</p>
+      <div class="chips bx-kinds">${Object.entries(K).map(([k, [i, t]]) => `<button class="chip${box.kind === k ? ' on' : ''}" data-act="box-kind" data-v="${k}">${i} ${esc(t)}</button>`).join('')}</div>
+      <textarea class="bx-in" id="box-in" rows="4" maxlength="${BOX_MAX}" placeholder="${esc(K[box.kind][2])}" data-in="box">${esc(box.text)}</textarea>
+      <div class="bx-meta"><label class="check"><input type="checkbox" data-act="box-anon" ${box.anon ? 'checked' : ''}><span>${T('Не показывать моё имя', 'Nie pokazuj mojego imienia')}</span></label><small id="box-cnt">${box.text.length}/${BOX_MAX}</small></div>
+      <button class="btn btn-acc btn-wide" id="box-send" data-act="box-send" ${n >= 3 && !box.busy ? '' : 'disabled'}>${box.busy ? T('Отправляю…', 'Wysyłam…') : T('Отправить', 'Wyślij')}</button>
+    </div>
+    <h2 class="sec">${T('Мои записи', 'Moje wpisy')}</h2>
+    <div class="list" id="box-mine">${boxMineHtml()}</div>`;
+  if (box.items === null) loadBoxMine();
+}
+function boxMineHtml() {
+  if (box.err) return `<div class="empty">${esc(box.err)}</div>`;
+  if (box.items === null) return `<div class="empty">${T('Загружаю…', 'Ładuję…')}</div>`;
+  if (!box.items.length) return `<div class="empty"><b>${T('Пока пусто', 'Na razie pusto')}</b>${T('Твои идеи и жалобы появятся здесь вместе с ответом.', 'Twoje pomysły i skargi pojawią się tu razem z odpowiedzią.')}</div>`;
+  return box.items.map(x => `<div class="bx-item">
+      <div class="bx-h">${boxTag(x.kind)}${boxSt(x.status)}</div>
+      <p class="bx-body">${esc(x.body)}</p>
+      <small class="bx-date">${boxWhen(x.created_at)}${x.anon ? ` · ${T('без имени', 'bez imienia')}` : ''}</small>
+      ${x.reaction || x.reply ? `<div class="bx-ans">${x.reaction ? `<span class="bx-re">${esc(x.reaction)}</span>` : ''}${x.reply ? `<p><b>${T('Ответ администратора', 'Odpowiedź administratora')}</b>${esc(x.reply)}</p>` : ''}</div>` : ''}
+    </div>`).join('');
+}
+async function loadBoxMine() {
+  try { const r = await api('box_mine'); box.items = r.items || []; box.err = ''; }
+  catch { box.items = box.items || []; box.err = T('Нет связи с сервером. Попробуй позже.', 'Brak połączenia z serwerem. Spróbuj później.'); }
+  if ($('box-mine')) $('box-mine').innerHTML = boxMineHtml();
+}
+function boxInput() {
+  box.text = $('box-in').value.slice(0, BOX_MAX);
+  $('box-cnt').textContent = `${box.text.length}/${BOX_MAX}`;
+  $('box-send').disabled = box.busy || box.text.trim().length < 3;
+}
+async function boxSend() {
+  const text = box.text.trim();
+  if (text.length < 3 || box.busy) return;
+  box.busy = true; renderBox();
+  try {
+    const r = await api('box_add', { kind: box.kind, text, anon: box.anon });
+    box.text = ''; box.anon = false; box.err = '';
+    box.items = [r.item, ...(box.items || [])];
+    haptic.ok(); toast(T('Отправлено. Ответ придёт сюда и в бот', 'Wysłano. Odpowiedź przyjdzie tutaj i do bota'));
+  } catch (e) {
+    haptic.err();
+    toast(e.status === 429 && e.message === 'limit' ? T('Не больше 5 записей в сутки', 'Najwyżej 5 wpisów na dobę') : T('Не отправилось, текст сохранён. Попробуй ещё раз', 'Nie wysłano, tekst zapisany. Spróbuj ponownie'));
+  }
+  box.busy = false; renderBox();
+}
+
+// ── администратор ──
+function renderBoxAdm() {
+  if (!STATE.admin) { $('boxadm').innerHTML = `<div class="empty">${T('Только для администраторов.', 'Tylko dla administratorów.')}</div>`; return; }
+  const c = boxAdm.counts || {}, S = BOX_STATUS();
+  const f = (k, t) => `<button class="chip${boxAdm.filter === k ? ' on' : ''}" data-act="ba-filter" data-v="${k}">${esc(t)}${c[k] ? ` <i class="bx-n">${c[k]}</i>` : ''}</button>`;
+  $('boxadm').innerHTML = `<div class="chips bx-filter">${f('new', S.new)}${f('work', S.work)}${f('done', S.done)}${f('rejected', S.rejected)}${f('all', T('Все', 'Wszystkie'))}</div>
+    <label class="check bx-notify"><input type="checkbox" data-act="ba-notify" ${boxAdm.notify ? 'checked' : ''}><span>${T('Сообщать автору в бот о статусе и ответе', 'Powiadamiaj autora w bocie o statusie i odpowiedzi')}</span></label>
+    <div class="list" id="ba-list">${boxAdmListHtml()}</div>`;
+  if (boxAdm.items === null) loadBoxAdm();
+}
+function boxAdmListHtml() {
+  if (boxAdm.err) return `<div class="empty">${esc(boxAdm.err)}</div>`;
+  if (boxAdm.items === null) return `<div class="empty">${T('Загружаю…', 'Ładuję…')}</div>`;
+  if (!boxAdm.items.length) return `<div class="empty"><b>${T('Здесь пусто', 'Tu pusto')}</b>${T('Новые записи появятся здесь, бот пришлёт сообщение.', 'Nowe wpisy pojawią się tutaj, bot wyśle wiadomość.')}</div>`;
+  const S = BOX_STATUS();
+  return boxAdm.items.map(x => {
+    const who = x.anon ? `🕶 ${T('Аноним', 'Anonim')}` : `${esc(x.name || T('без имени', 'bez imienia'))}${x.username ? ` <span class="bx-u">@${esc(x.username)}</span>` : ''}${x.team ? ` · ${esc(String(x.team).toUpperCase())} ${esc(x.grp || '')}` : ''}`;
+    const draft = boxAdm.drafts[x.id] ?? '';
+    return `<div class="bx-item adm${x.seen ? '' : ' fresh'}" id="ba-${x.id}">
+      <div class="bx-h">${boxTag(x.kind)}<small>#${x.id} · ${boxWhen(x.created_at)}</small></div>
+      <div class="bx-who">${who}${x.anon ? '' : ` <small>ID <code>${esc(x.uid)}</code></small>`}</div>
+      <p class="bx-body">${esc(x.body)}</p>
+      <div class="bx-row">${Object.keys(S).map(k => `<button class="bx-sb ${k}${x.status === k ? ' on' : ''}" data-act="ba-status" data-id="${x.id}" data-v="${k}">${esc(S[k])}</button>`).join('')}</div>
+      <div class="bx-row bx-reacts">${BOX_REACT.map(e => `<button class="${x.reaction === e ? 'on' : ''}" data-act="ba-react" data-id="${x.id}" data-v="${e}" aria-label="${T('Реакция', 'Reakcja')} ${e}">${e}</button>`).join('')}</div>
+      ${x.reply ? `<div class="bx-ans"><p><b>${T('Ответ', 'Odpowiedź')}${x.reply_by ? ` · ${esc(x.reply_by)}` : ''}</b>${esc(x.reply)}</p></div>` : ''}
+      <div class="bx-reply"><textarea class="bx-in" rows="2" maxlength="${BOX_MAX}" placeholder="${x.reply ? T('Новый ответ заменит старый', 'Nowa odpowiedź zastąpi starą') : T('Ответить автору…', 'Odpowiedz autorowi…')}" data-in="ba" data-id="${x.id}">${esc(draft)}</textarea>
+        <div class="bx-acts"><button class="btn btn-acc" data-act="ba-reply" data-id="${x.id}" ${draft.trim() ? '' : 'disabled'}>${T('Ответить', 'Odpowiedz')}</button>
+        ${x.reply ? `<button class="btn btn-ghost" data-act="ba-unreply" data-id="${x.id}">${T('Убрать ответ', 'Usuń odpowiedź')}</button>` : ''}
+        <button class="btn btn-bad" data-act="ba-del" data-id="${x.id}">${boxAdm.delAsk === x.id ? T('Точно удалить?', 'Na pewno usunąć?') : T('Удалить', 'Usuń')}</button></div></div>
+    </div>`;
+  }).join('');
+}
+async function loadBoxAdm() {
+  try { const r = await api('box_list', { status: boxAdm.filter }); boxAdm.items = r.items || []; boxAdm.counts = r.counts || {}; boxAdm.err = ''; }
+  catch (e) { boxAdm.items = []; boxAdm.err = e.status === 403 ? T('Только для администраторов.', 'Tylko dla administratorów.') : T('Нет связи с сервером.', 'Brak połączenia z serwerem.'); }
+  if (STATE.stack[STATE.stack.length - 1] === 'boxadm') renderBoxAdm();
+  boxAdmSub();
+}
+function boxAdmSub() {
+  const c = boxAdm.counts; if (!c || !$('boxadm-sub')) return;
+  $('boxadm-sub').textContent = c.new ? T(`новых: ${c.new}, всего ${c.all}`, `nowych: ${c.new}, razem ${c.all}`) : T(`всего записей: ${c.all}`, `wszystkich wpisów: ${c.all}`);
+}
+// Изменение записи: правим на месте и пересчитываем счётчики, чтобы карточка не прыгала из списка.
+async function boxAdmSet(id, patch, okText) {
+  const was = boxAdm.items.find(x => x.id === id); if (!was) return;
+  try {
+    const r = await api('box_set', { id, ...patch, quiet: !boxAdm.notify });
+    if (r.item.status !== was.status && boxAdm.counts) { boxAdm.counts[was.status]--; boxAdm.counts[r.item.status] = (boxAdm.counts[r.item.status] || 0) + 1; }
+    Object.assign(was, r.item);
+    haptic.ok(); toast(okText + (r.told ? T(' · автору отправлено', ' · autor powiadomiony') : ''));
+  } catch { haptic.err(); toast(T('Не сохранилось, попробуй ещё раз', 'Nie zapisano, spróbuj ponownie')); }
+  renderBoxAdm(); boxAdmSub();
+}
+
 const EMOJI = ['👷', '📦', '🦺', '🚜', '⚡', '🔥', '🐺', '🦊', '🐻', '🌙', '☕', '🎧'];
 function renderProfile() {
   const th = (v, t) => `<button class="chip${DB.theme === v ? ' on' : ''}" data-act="theme" data-v="${v}">${t}</button>`;
@@ -1679,6 +1807,7 @@ function renderProfile() {
 const RENDER = {
   home: renderHome, peaks: renderPeaks, sched: renderSched, wallet: renderWallet, more: () => {},
   rating: renderRating, archive: renderArchive, odcinek: renderOdcinek, rates: renderRates, bhp: renderBhp, notes: renderNotes, profile: renderProfile,
+  box: renderBox, boxadm: renderBoxAdm,
 };
 function renderAll() { renderHeader(); (RENDER[STATE.stack[STATE.stack.length - 1] || STATE.tab] || renderHome)(); }
 
@@ -1758,6 +1887,31 @@ const ACT = {
   'rank-move': el => { STATE.rankMonth = C.addMonths(STATE.rankMonth || C.monthKey(new Date()), +el.dataset.v); renderRating(); },
   'note-add': () => { const t = $('note-in').value.trim().slice(0, 500); if (!t) return; const n = new Date();
     DB.notes.push({ id: Date.now(), text: t, at: `${fmtD(C.iso(n))} ${n.toTimeString().slice(0, 5)}` }); $('note-in').value = ''; save(); haptic.ok(); renderNotes(); },
+  'box-kind': el => { box.kind = el.dataset.v; haptic.pick(); renderBox(); },
+  'box-anon': el => { box.anon = el.checked; },
+  'box-send': () => boxSend(),
+  'ba-filter': el => { boxAdm.filter = el.dataset.v; boxAdm.items = null; boxAdm.delAsk = 0; haptic.pick(); renderBoxAdm(); },
+  'ba-notify': el => { boxAdm.notify = el.checked; },
+  'ba-status': el => { const id = +el.dataset.id, x = boxAdm.items.find(i => i.id === id); if (!x || x.status === el.dataset.v) return;
+    boxAdmSet(id, { status: el.dataset.v }, `${T('Статус', 'Status')}: ${BOX_STATUS()[el.dataset.v]}`); },
+  'ba-react': el => { const id = +el.dataset.id, x = boxAdm.items.find(i => i.id === id); if (!x) return;
+    const v = x.reaction === el.dataset.v ? '' : el.dataset.v; boxAdmSet(id, { reaction: v }, v ? `${T('Реакция', 'Reakcja')} ${v}` : T('Реакция убрана', 'Reakcja usunięta')); },
+  'ba-reply': el => { const id = +el.dataset.id, t = (boxAdm.drafts[id] || '').trim(); if (!t) return;
+    delete boxAdm.drafts[id]; boxAdmSet(id, { reply: t }, T('Ответ сохранён', 'Odpowiedź zapisana')); },
+  'ba-unreply': el => boxAdmSet(+el.dataset.id, { reply: '' }, T('Ответ убран', 'Odpowiedź usunięta')),
+  'ba-del': async el => {
+    const id = +el.dataset.id;
+    if (boxAdm.delAsk !== id) { boxAdm.delAsk = id; haptic.err(); renderBoxAdm(); setTimeout(() => { if (boxAdm.delAsk === id) { boxAdm.delAsk = 0; renderBoxAdm(); } }, 3000); return; }
+    boxAdm.delAsk = 0;
+    try {
+      await api('box_del', { id });
+      const x = boxAdm.items.find(i => i.id === id);
+      boxAdm.items = boxAdm.items.filter(i => i.id !== id);
+      if (x && boxAdm.counts) { boxAdm.counts[x.status]--; boxAdm.counts.all--; }
+      haptic.ok(); toast(T('Запись удалена', 'Wpis usunięty'));
+    } catch { haptic.err(); toast(T('Не удалилось, попробуй ещё раз', 'Nie usunięto, spróbuj ponownie')); }
+    renderBoxAdm(); boxAdmSub();
+  },
   'del-note': el => { DB.notes = DB.notes.filter(n => n.id !== +el.dataset.id); save(); renderNotes(); },
   'emoji': el => { DB.emoji = el.dataset.v; save(); haptic.pick(); renderHeader(); renderProfile(); pushRank(); },
   'theme': el => { DB.theme = el.dataset.v; save(); applyTheme(); renderProfile(); },
@@ -1812,6 +1966,8 @@ document.addEventListener('input', e => {
   if (k === 'qa') qaUpdate(e);
   else if (k === 'w') walletLive();
   else if (k === 'ind') indPreview();
+  else if (k === 'box') boxInput();
+  else if (k === 'ba') { const id = +e.target.dataset.id; boxAdm.drafts[id] = e.target.value; const b = document.querySelector(`[data-act="ba-reply"][data-id="${id}"]`); if (b) b.disabled = !e.target.value.trim(); }
   else if (k === 'pf') { DB.name = e.target.value.trim().slice(0, 40); save(); renderHeader(); pushRank(); pushProfile(); }
 });
 $('sheet-bg').addEventListener('click', e => { if (e.target.id === 'sheet-bg') closeSheet(); });

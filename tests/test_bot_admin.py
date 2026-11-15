@@ -36,6 +36,10 @@ class Store:
         next(r for r in PEAKS if r["id"] == pid).update(patch)
     def patch_leaderboard(self, uid, month, patch):
         PATCHED.update(patch); LB.update(bonus=patch["bonus"])
+    def feedback_counts(self): return {"all": 3, "unseen": 1, "new": 2, "work": 1, "done": 0, "rejected": 0}
+    def feedback(self, status=None, limit=10):
+        return [{"id": 7, "kind": "complaint", "body": "Автобус <опоздал>", "anon": True, "name": "Ola", "username": "ola", "seen": False},
+                {"id": 5, "kind": "idea", "body": "Тёмная тема", "anon": False, "name": "Jan", "username": None, "seen": True}]
 
 
 B.STORE = Store()
@@ -109,6 +113,23 @@ assert B.STATE[42] == ("msg_wait", "5550001") and "Напиши текст" in o
 out = cmd(B.cmd_msg, "/msg nikt")
 assert "Никого не нашёл" in out
 ok("/msg — по ID и по нику, с предпросмотром")
+
+# /box: счётчики, новые записи, аноним без имени, кнопка во вкладку админа
+out = cmd(B.cmd_box, "/box")
+assert "новых 2, в работе 1" in out and "Не открыты: 1" in out
+assert "#7 ⚠️ Жалоба · аноним" in out and "Ola" not in out and "&lt;опоздал&gt;" in out and "#5 💡 Идея · Jan" in out
+ok("/box — скринька для админа")
+
+# админы уходят в таблицу admins, лишние удаляются
+import shifts as SH_
+calls = []
+class FakeS:
+    def post(self, url, **kw): calls.append(("POST", url, kw.get("json"), kw.get("params"))); return NS(raise_for_status=lambda: None)
+    def delete(self, url, **kw): calls.append(("DELETE", url, None, kw.get("params"))); return NS(raise_for_status=lambda: None)
+st = SH_.Store("https://db.test", "svc"); st.s = FakeS()
+st.sync_admins({42, 7})
+assert calls[0][2] == [{"uid": "42"}, {"uid": "7"}] and calls[1][3] == {"uid": "not.in.(42,7)"}
+ok("админы синхронизируются для Edge Function")
 
 # не админ — отказ
 SENT.clear(); B.cmd_peaks(NS(text="/peaks 5550001", chat=NS(id=7), from_user=NS(id=7)))

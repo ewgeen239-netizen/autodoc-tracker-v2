@@ -10,6 +10,8 @@
 --    notify_log, ics_tokens      — бот и Edge Function (service_role);
 --    paydays, indirect, peaks    — только Edge Function (даты зарплаты, Indirect,
 --                                  записи пиков; пики читает бот для админа).
+--    feedback                    — только Edge Function (скринька: идеи и жалобы);
+--    admins                      — бот (кто админ), читает Edge Function.
 --  Анон-ключ (он публичный, лежит в Mini App) может только читать
 --  рейтинг, и то без Telegram ID.
 -- ═══════════════════════════════════════════════════════════════════
@@ -176,6 +178,41 @@ alter table public.peaks add column if not exists orig     jsonb;
 alter table public.leaderboard add column if not exists pf numeric;
 alter table public.peaks enable row level security;
 
+-- 10. СКРИНЬКА: предложения и жалобы ───────────────────────────────
+-- Работник пишет из приложения, админ в отдельной вкладке ставит статус,
+-- реакцию, отвечает или удаляет. anon — имя автора админу не показываем
+-- (uid нужен только боту, чтобы доставить ответ).
+create table if not exists public.feedback (
+  id         bigserial   primary key,
+  uid        text        not null,
+  name       text,
+  username   text,
+  team       text,
+  grp        text,
+  kind       text        not null default 'idea'
+             check (kind in ('idea', 'missing', 'bug', 'complaint')),
+  body       text        not null check (char_length(body) between 3 and 1000),
+  anon       boolean     not null default false,
+  status     text        not null default 'new'
+             check (status in ('new', 'work', 'done', 'rejected')),
+  reaction   text,                              -- эмодзи админа
+  reply      text,                              -- ответ админа
+  reply_by   text,
+  seen       boolean     not null default false, -- админ открыл
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+create index if not exists feedback_uid_idx    on public.feedback (uid, created_at desc);
+create index if not exists feedback_status_idx on public.feedback (status, created_at desc);
+alter table public.feedback enable row level security;
+
+-- 11. АДМИНЫ для Edge Function: бот при старте кладёт сюда ADMIN_TELEGRAM_IDS
+create table if not exists public.admins (
+  uid        text        primary key,
+  updated_at timestamptz default now()
+);
+alter table public.admins enable row level security;
+
 -- 6b. Смена в рейтинге для тех, кто уже выбрал её в боте или приложении
 update public.leaderboard l set team = b.team, grp = b.grp
 from public.bot_users b
@@ -198,5 +235,5 @@ select c.relname as table_name, c.relrowsecurity as rls_on,
        (select count(*) from pg_policies p where p.schemaname = 'public' and p.tablename = c.relname) as policies
 from pg_class c join pg_namespace n on n.oid = c.relnamespace
 where n.nspname = 'public'
-  and c.relname in ('leaderboard', 'consents', 'bot_users', 'shifts', 'notify_log', 'ics_tokens', 'paydays', 'indirect')
+  and c.relname in ('leaderboard', 'consents', 'bot_users', 'shifts', 'notify_log', 'ics_tokens', 'paydays', 'indirect', 'peaks', 'feedback', 'admins')
 order by c.relname;

@@ -166,4 +166,72 @@ await t('peaks: правку админа телефон не перетирае
     assert.deepEqual(seen.find(c => c.method === 'POST').body.map(r => r.id), [13]);   // своё — только 13
   } finally { globalThis.fetch = real; }
 });
+// Скринька: маленькая база в памяти + перехват сообщений Telegram.
+function boxDb(adminIds = ['42']) {
+  const rows = [], tg = []; let seq = 0;
+  const pick = (url) => { const q = new URL(url).searchParams; let out = rows;
+    for (const [k, v] of q) { if (['select', 'order', 'limit'].includes(k)) continue;
+      const [op, val] = [v.slice(0, v.indexOf('.')), v.slice(v.indexOf('.') + 1)];
+      out = out.filter(r => op === 'eq' ? String(r[k]) === val : op === 'gte' ? r[k] >= val : op === 'is' ? String(r[k]) === val : true); }
+    return out; };
+  const fetch = async (url, init = {}) => {
+    url = String(url); const m = init.method || 'GET', body = init.body ? JSON.parse(init.body) : null;
+    if (url.startsWith('https://api.telegram.org/')) { tg.push(body); return new Response('{"ok":true}', { status: 200 }); }
+    if (url.includes('/admins?')) return new Response(JSON.stringify(adminIds.map(uid => ({ uid }))), { status: 200 });
+    if (url.includes('/bot_users?')) return new Response(m === 'GET' ? JSON.stringify([{ team: 'dark', grp: 'D' }]) : '', { status: 200 });
+    if (!url.includes('/feedback')) return new Response('', { status: 201 });
+    if (m === 'POST') { const r = { id: ++seq, status: 'new', reaction: null, reply: null, reply_by: null, seen: false, created_at: new Date().toISOString(), updated_at: new Date().toISOString(), ...body }; rows.push(r); return new Response(JSON.stringify([r]), { status: 201 }); }
+    if (m === 'PATCH') { const hit = pick(url); hit.forEach(r => Object.assign(r, body)); return new Response(JSON.stringify(hit), { status: 200 }); }
+    if (m === 'DELETE') { const hit = new Set(pick(url)); rows.splice(0, rows.length, ...rows.filter(r => !hit.has(r))); return new Response(null, { status: 204 }); }
+    return new Response(JSON.stringify([...pick(url)].reverse()), { status: 200 });
+  };
+  return { rows, tg, fetch };
+}
+await t('скринька: запись с доверенным uid, админам уходит сообщение, лимит в сутки', async () => {
+  const real = globalThis.fetch, B = boxDb(['42', '43']); globalThis.fetch = B.fetch;
+  try {
+    const w = { ...me, id: 801, first_name: 'Ola', username: 'ola' };
+    const r = await post({ initData: initData(w), action: 'box_add', kind: 'missing', text: '  Нет  кнопки\n\n\n\nсмены <b>x</b>\u0007 ', anon: false, uid: '1' });
+    assert.equal(r.status, 200);
+    assert.equal(B.rows[0].uid, '801'); assert.equal(B.rows[0].body, 'Нет  кнопки\n\nсмены <b>x</b>'); assert.equal(B.rows[0].team, 'dark');
+    assert.deepEqual(B.tg.map(m => m.chat_id).sort(), ['42', '43']);
+    assert.match(B.tg[0].text, /Не хватает #1[\s\S]*Ola @ola · DARK D[\s\S]*смены &lt;b&gt;x&lt;\/b&gt;/);
+    assert.equal(B.tg[0].reply_markup.inline_keyboard[0][0].web_app.url.endsWith('#boxadm'), true);
+    assert.equal((await post({ initData: initData({ ...w, id: 803 }), action: 'box_add', kind: 'nope', text: 'abc' })).status, 422);
+    assert.equal((await post({ initData: initData({ ...w, id: 802 }), action: 'box_add', kind: 'idea', text: 'ab' })).status, 422);
+    for (let i = 0; i < 4; i++) { await new Promise(r => setTimeout(r, 1010)); assert.equal((await post({ initData: initData(w), action: 'box_add', kind: 'idea', text: 'идея ' + i })).status, 200); }
+    await new Promise(r => setTimeout(r, 1010));
+    assert.equal((await post({ initData: initData(w), action: 'box_add', kind: 'idea', text: 'шестая' })).status, 429);
+    const mine = await (await post({ initData: initData(w), action: 'box_mine' })).json();
+    assert.equal(mine.items.length, 5);
+  } finally { globalThis.fetch = real; }
+});
+await t('скринька: аноним скрыт от админа; не админ — 403; статус, реакция, ответ доходят автору; удаление', async () => {
+  const real = globalThis.fetch, B = boxDb(['42']); globalThis.fetch = B.fetch;
+  try {
+    await post({ initData: initData({ ...me, id: 811, first_name: 'Jan', username: 'jan' }), action: 'box_add', kind: 'complaint', text: 'Жалоба на автобус', anon: true });
+    assert.match(B.tg[0].text, /от аноним/); assert.doesNotMatch(B.tg[0].text, /Jan|811/);
+    assert.equal((await post({ initData: initData({ ...me, id: 812 }), action: 'box_list' })).status, 403);
+    assert.equal((await post({ initData: initData({ ...me, id: 812 }), action: 'box_set', id: 1, status: 'done' })).status, 403);
+    assert.equal((await post({ initData: initData({ ...me, id: 812 }), action: 'box_del', id: 1 })).status, 403);
+    const admin = initData({ id: 42, first_name: 'Boss' });
+    const l = await (await post({ initData: admin, action: 'box_list' })).json();
+    assert.equal(l.items[0].uid, undefined); assert.equal(l.items[0].name, null); assert.equal(l.items[0].username, null);
+    assert.equal(l.counts.new, 1); assert.equal(l.counts.unseen, 1); assert.equal(B.rows[0].seen, true);
+    assert.equal((await post({ initData: admin, action: 'box_set', id: 1, status: 'maybe' })).status, 422);
+    await new Promise(r => setTimeout(r, 1010)); B.tg.length = 0;
+    const s1 = await (await post({ initData: admin, action: 'box_set', id: 1, status: 'work', reaction: '👍', reply: 'Разберёмся\nдо пятницы' })).json();
+    assert.equal(s1.item.status, 'work'); assert.equal(s1.told, true); assert.equal(B.rows[0].reply_by, 'Boss');
+    assert.equal(B.tg[0].chat_id, '811'); assert.match(B.tg[0].text, /В работе[\s\S]*👍[\s\S]*Разберёмся\nдо пятницы/);
+    await new Promise(r => setTimeout(r, 1010)); B.tg.length = 0;
+    const s2 = await (await post({ initData: admin, action: 'box_set', id: 1, status: 'work' })).json();
+    assert.equal(s2.told, false); assert.equal(B.tg.length, 0);                  // ничего не поменялось — не пишем
+    await new Promise(r => setTimeout(r, 1010));
+    await post({ initData: admin, action: 'box_set', id: 1, status: 'done', quiet: true });
+    assert.equal(B.rows[0].status, 'done'); assert.equal(B.tg.length, 0);
+    assert.equal((await post({ initData: admin, action: 'box_del', id: 1 })).status, 200); assert.equal(B.rows.length, 0);
+    const h = await (await post({ initData: initData({ id: 42, first_name: 'Boss' }), action: 'hello' })).json();
+    assert.equal(h.admin, true);
+  } finally { globalThis.fetch = real; }
+});
 console.log(`\n${n} проверок пройдено`);
