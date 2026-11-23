@@ -6,7 +6,7 @@
 'use strict';
 
 const C = window.Core, CFG = window.APP_CONFIG;
-const APP_VERSION = '20261115.1641';                                  // ставит tools/bump_version.py
+const APP_VERSION = '20261123.2041';                                  // ставит tools/bump_version.py
 // Скрипт Telegram создаёт WebApp и в обычном браузере — тогда это пустышка
 // версии 6.0. Работаем с ним только внутри Telegram, где есть подписанный initData.
 const TG_RAW = window.Telegram && window.Telegram.WebApp;
@@ -106,6 +106,7 @@ function sanitize(raw) {
     id: fin(e.id, 0, 9e15, Date.now()), station: e.station, shiftDate: e.shiftDate,
     peaks: Math.round(fin(e.peaks, 0, 100000)), hours: fin(e.hours, 0, 24),
     from: RE_HM.test(e.from) ? e.from : '', to: RE_HM.test(e.to) ? e.to : '', addedAt: str(e.addedAt, 8),
+    ...(e.src === 'sheet' ? { src: 'sheet' } : {}),                 // дописано сверкой с таблицей Uli Bonus
   })).filter(e => e.hours > 0);
   for (const [k, v] of Object.entries(raw.archive || {})) if (RE_MK.test(k) && v && typeof v === 'object')
     d.archive[k] = { bonus: fin(v.bonus, 0, 1e6), peaks: fin(v.peaks, 0, 1e7), hours: fin(v.hours, 0, 1e4), shifts: fin(v.shifts, 0, 62), ppc: fin(v.ppc, 0, 1e4) };
@@ -269,7 +270,8 @@ function applyFixes(fixes) {
     const cur = i >= 0 ? DB.entries[i] : null;
     if (cur && cur.station === f.station && cur.peaks === f.peaks && cur.hours === f.hours && cur.shiftDate === f.day) continue;
     const next = { id: f.id, station: f.station, shiftDate: f.day, peaks: Math.round(f.peaks), hours: f.hours,
-      from: RE_HM.test(f.from) ? f.from : cur?.from || '', to: RE_HM.test(f.to) ? f.to : cur?.to || '', addedAt: cur?.addedAt || '' };
+      from: RE_HM.test(f.from) ? f.from : cur?.from || '', to: RE_HM.test(f.to) ? f.to : cur?.to || '', addedAt: cur?.addedAt || '',
+      ...(cur?.src ? { src: cur.src } : {}) };
     if (cur) DB.entries[i] = next; else DB.entries.push(next);
     n++;
   }
@@ -848,7 +850,7 @@ function renderPeaksMonth() {
     const list = by[d], p = list.reduce((s, e) => s + e.peaks, 0), h = list.reduce((s, e) => s + e.hours, 0);
     return `<div class="day"><div class="day-h"><b>${esc(dayName(d))}</b><span>${int(p)} ${T('шт', 'szt.')}, ${h1(h)} ${T('ч', 'h')}</span></div>
       ${list.map(e => `<div class="ent"><span class="st-tag" style="background:${C.ST[e.station].col}">${C.ST[e.station].name}</span>
-        <span class="ent-b"><b>${int(e.peaks)}</b>${T('шт', 'szt.')}${e.from ? `, ${e.from}–${e.to}` : ''}, ${T('темп', 'tempo')} ${h1(e.hours ? e.peaks / e.hours : 0)}</span>
+        <span class="ent-b"><b>${int(e.peaks)}</b>${T('шт', 'szt.')}${e.from ? `, ${e.from}–${e.to}` : ''}, ${T('темп', 'tempo')} ${h1(e.hours ? e.peaks / e.hours : 0)}${e.src === 'sheet' ? `, ${T('из таблицы', 'z tabeli')}` : ''}</span>
         <button class="x" data-act="del-entry" data-id="${e.id}" aria-label="${T('Удалить запись', 'Usuń wpis')}">×</button></div>`).join('')}</div>`;
   }).join('');
 }
@@ -1511,6 +1513,236 @@ async function slipUpload(file) {
   } finally { const fi = $('slip-file'); if (fi) fi.value = ''; }
 }
 
+// ═════════════════════ СВЕРКА СТАТИСТИКИ ═════════════════════
+// Таблица Uli Bonus (лист W1…W6) против записей трекера за тот же период.
+// Станции, которые уже записаны, не трогаем — только показываем разницу.
+// Станции без записей дописываем итогами таблицы, разложив по сменам периода.
+const sv = { from: '', to: '', rows: {}, inc: '', ind: '', sum: '', more: false, busy: false, err: '', photo: null, paste: false };
+const SV_MAIN = 6;                                   // первые строки таблицы видны сразу
+const hms = h => { const s = Math.round((+h || 0) * 3600); return `${Math.floor(s / 3600)}:${String(Math.floor(s / 60) % 60).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`; };
+const hm = h => hms(h).slice(0, -3);
+const svName = st => { const n = C.SHEET_ST.find(x => x[0] === st)[1]; return n === C.ST[st].name ? n : `${n} · ${C.ST[st].name}`; };
+function svInit() {
+  if (sv.from) return;
+  const today = C.iso(new Date()); sv.from = today.slice(0, 8) + '01'; sv.to = today;
+}
+// Период таблицы: «OD 6:00» — первая смена, «DO 6:00» — граница, её смена не входит.
+function svPeriod(now = new Date()) {
+  const cm = C.monthKey(now), today = C.iso(now);
+  if (!RE_DAY.test(sv.from) || !RE_DAY.test(sv.to)) return { err: T('Укажи даты периода, как в таблице', 'Podaj daty okresu jak w tabeli') };
+  const last = C.addDays(sv.to, -1);
+  if (last < sv.from) return { err: T('Дата «до» должна быть позже даты «с»', 'Data «do» musi być po dacie «od»') };
+  if (sv.from.slice(0, 7) !== cm || last.slice(0, 7) !== cm) return { err: T(`Сверка — только за ${MONTHS[+cm.slice(5) - 1]}: прошлые месяцы уже в итогах`, `Sprawdzenie — tylko za ${MONTHS[+cm.slice(5) - 1]}: poprzednie miesiące są już w podsumowaniach`) };
+  if (sv.to > C.addDays(today, 1)) return { err: T('Период ещё не закончился', 'Okres jeszcze się nie skończył') };
+  return { from: sv.from, last, mk: cm };
+}
+function svData() {
+  const per = svPeriod(), res = [];
+  if (per.err) return { per, res };
+  for (const [st] of C.SHEET_ST) {
+    const r = sv.rows[st] || {}, p = C.parseNum(r.p), h = C.parseDur(r.h), b = C.parseNum(r.b);
+    const es = DB.entries.filter(e => e.station === st && e.shiftDate >= per.from && e.shiftDate <= per.last);
+    const has = p > 0 && h > 0;
+    if (!has && !es.length) continue;
+    const tp = es.reduce((s, e) => s + e.peaks, 0), th = es.reduce((s, e) => s + e.hours, 0);
+    res.push({ st, p, h, b, tp, th, n: es.length, c: has ? C.calc(st, p, h) : null, t: es.length ? C.calc(st, tp, th) : null,
+      mode: !has ? 'only' : es.length ? 'keep' : 'add', bad: (r.p && p === null) || (r.h && h === null) || (r.b && b === null) });
+  }
+  return { per, res };
+}
+
+function renderStats() {
+  svInit();
+  const rows = C.SHEET_ST.map(([st], i) => {
+    const r = sv.rows[st] || {};
+    if (i >= SV_MAIN && !sv.more && !r.p && !r.h) return '';
+    const inp = (f, ph, mode) => `<input class="in" inputmode="${mode}" autocomplete="off" placeholder="${ph}" value="${esc(r[f] || '')}" data-in="sv" data-st="${st}" data-f="${f}" aria-label="${esc(svName(st))}">`;
+    return `<div class="sv-g sv-row"><span class="sv-st"><i style="background:${C.ST[st].col}"></i><b>${esc(svName(st))}</b></span>
+      ${inp('p', '0', 'numeric')}${inp('h', '0:00:00', 'text')}${inp('b', '0,00', 'decimal')}</div>`;
+  }).join('');
+  const hidden = C.SHEET_ST.slice(SV_MAIN).filter(([st]) => !(sv.rows[st]?.p || sv.rows[st]?.h)).length;
+  const num = (k, label, ph) => `<label class="field"><span>${label}</span><input class="in" inputmode="decimal" autocomplete="off" placeholder="${ph}" value="${esc(sv[k])}" data-in="sv" data-k="${k}"></label>`;
+  $('stats').innerHTML = `
+    <div class="card">
+      <p>${T('Сверь трекер с отчётом Uli Bonus. Сфотографируй отчёт — трекер найдёт станции, которые ты не записывал, и допишет их. Что уже записано, не трогаем: только покажем разницу.', 'Porównaj tracker z raportem Uli Bonus. Zrób zdjęcie raportu — tracker znajdzie stanowiska, których nie zapisałeś, i je dopisze. Tego, co już zapisane, nie ruszamy: pokażemy tylko różnicę.')}</p>
+      <div class="sv-per">
+        <label class="field"><span>${T('С (OD 6:00)', 'Od (OD 6:00)')}</span><input class="in" type="date" value="${esc(sv.from)}" data-in="sv" data-k="from"></label>
+        <label class="field"><span>${T('До (DO 6:00)', 'Do (DO 6:00)')}</span><input class="in" type="date" value="${esc(sv.to)}" data-in="sv" data-k="to"></label>
+      </div>
+      <button class="btn btn-acc btn-wide" data-act="sv-photo" ${sv.busy ? 'disabled' : ''}>${sv.busy ? T('Читаю фото… до минуты', 'Czytam zdjęcie… do minuty') : `📷 ${T('Фото отчёта Uli Bonus', 'Zdjęcie raportu Uli Bonus')}`}</button>
+      <p class="hint">${T('Сфотографируй экран с таблицей целиком: слева панель с премией и OKRES PREMII, справа DIRECT. Трекер перепишет цифры в поля ниже — сверь их с экраном.', 'Zrób zdjęcie całego ekranu z tabelą: po lewej panel z premią i OKRES PREMII, po prawej DIRECT. Tracker przepisze liczby do pól poniżej — porównaj je z ekranem.')}</p>
+      ${sv.err ? `<div class="oc-err" style="margin:10px 0 0">${esc(sv.err)}</div>` : ''}
+      ${sv.photo ? `<div class="oc-err sv-note warn" style="margin:10px 0 0">${T(`С фото взято: ${sv.photo.n} ${P(sv.photo.n, 'станция|станции|станций', 'stanowisko|stanowiska|stanowisk')}. Сверь числа с экраном, прежде чем дописывать.`, `Ze zdjęcia: ${sv.photo.n} ${P(sv.photo.n, 'stanowisko|stanowiska|stanowisk', 'stanowisko|stanowiska|stanowisk')}. Porównaj liczby z ekranem, zanim dopiszesz.`)}${sv.photo.skip.length ? `<span class="sv-why">${T('Таких станций в трекере нет', 'Takich stanowisk nie ma w trackerze')}: ${esc(sv.photo.skip.join(', '))}</span>` : ''}${sv.photo.note ? `<span class="sv-why">${esc(sv.photo.note)}</span>` : ''}</div>` : ''}
+      <button class="sv-more" data-act="sv-paste-tg">${sv.paste ? T('Скрыть вставку текстом', 'Ukryj wklejanie tekstu') : T('Нет фото? Вставь строки текстом из Google Таблиц', 'Brak zdjęcia? Wklej wiersze tekstem z Arkuszy Google')}</button>
+      ${sv.paste ? `<textarea class="bx-in sv-paste" rows="3" data-in="sv-paste" placeholder="${esc(T('Выдели в Google Таблицах от «DIRECT» до «Premia», скопируй и вставь сюда', 'Zaznacz w Arkuszach Google od «DIRECT» do «Premia», skopiuj i wklej tutaj'))}"></textarea>` : ''}
+    </div>
+    <h2 class="sec">${T('Станции из таблицы', 'Stanowiska z tabeli')}</h2>
+    <div class="card sv-tab">
+      <div class="sv-g sv-hd"><span>${T('Станция', 'Stanowisko')}</span><span>${T('Штуки', 'Sztuki')}</span><span>Czas + dolicz.</span><span>${T('Премия, zł', 'Premia, zł')}</span></div>
+      ${rows}
+      ${hidden ? `<button class="sv-more" data-act="sv-more">${sv.more ? T('Скрыть пустые станции', 'Ukryj puste stanowiska') : `${T('Ещё станции', 'Więcej stanowisk')}: ${C.SHEET_ST.slice(SV_MAIN).filter(([st]) => !(sv.rows[st]?.p || sv.rows[st]?.h)).map(x => x[1]).join(', ')}`}</button>` : ''}
+      <p class="hint">${T('Часы — из колонки «Czas + doliczony»: по ней таблица считает темп и норму.', 'Godziny — z kolumny «Czas + doliczony»: według niej tabela liczy tempo i normę.')}</p>
+    </div>
+    <h2 class="sec">${T('Frekwencja и итог', 'Frekwencja i suma')}</h2>
+    <div class="card"><div class="grid3">
+      ${num('inc', 'Suma incydentów', '0')}${num('ind', 'Premia indirect', '0,00')}${num('sum', 'Suma Premii', '0,00')}
+    </div><p class="hint">${T('Mnożnik frekwencji трекер считает сам: 0 инцидентов — ×1,25, 1 — ×0,8, 2 и больше — премии нет.', 'Mnożnik frekwencji tracker liczy sam: 0 incydentów — ×1,25, 1 — ×0,8, 2 i więcej — brak premii.')}</p></div>
+    <div id="sv-res"></div>`;
+  renderSvRes();
+}
+
+function renderSvRes() {
+  const el = $('sv-res'); if (!el) return;
+  const { per, res } = svData();
+  if (per.err) { el.innerHTML = `<div class="oc-err" style="margin-top:14px">${esc(per.err)}</div>`; return; }
+  const sheet = res.filter(r => r.c), add = res.filter(r => r.mode === 'add');
+  if (!sheet.length) { el.innerHTML = `<p class="hint" style="margin-top:14px">${T('Заполни строки таблицы — сверка появится здесь.', 'Wypełnij wiersze tabeli — porównanie pojawi się tutaj.')}</p>${svUndoBtn()}`; return; }
+  const per2 = `${fmtD(per.from).slice(0, 5)}–${fmtD(per.last).slice(0, 5)}`;
+  const line = r => {
+    const tag = { add: ['add', T('не записано — допишу', 'nie zapisane — dopiszę')], keep: ['keep', T('записано, не трогаю', 'zapisane, nie ruszam')], only: ['only', T('в таблице нет', 'brak w tabeli')] }[r.mode];
+    const bits = [];
+    if (r.c) bits.push(`${T('таблица', 'tabela')}: <b>${int(r.p)}</b> ${T('шт', 'szt.')} · ${hm(r.h)} · ${T('темп', 'tempo')} ${h1(r.c.pph)}`);
+    if (r.mode !== 'add') {
+      const dp = r.tp - (r.p || 0), dh = r.th - (r.h || 0), same = r.c && Math.abs(dp) < 1 && Math.abs(dh) < 1 / 60;
+      bits.push(`${T('трекер', 'tracker')}: <b>${int(r.tp)}</b> ${T('шт', 'szt.')} · ${hm(r.th)}${same ? ' <span class="oc-chip">✓</span>' : r.c ? ` <span class="oc-chip warn">${dp > 0 ? '+' : dp < 0 ? '−' : ''}${int(Math.abs(dp))} ${T('шт', 'szt.')}, ${dh >= 0 ? '+' : '−'}${hm(Math.abs(dh))}</span>` : ''}`);
+    }
+    if (r.c) {
+      const reg = C.r2(r.c.bonus);
+      bits.push(r.b === null ? `${T('премия по регламенту', 'premia wg regulaminu')}: <b>${money(reg)} zł</b>`
+        : Math.abs(reg - r.b) < 0.015 ? `${T('премия', 'premia')} <b>${money(r.b)} zł</b> <span class="oc-chip">${T('совпадает', 'zgadza się')} ✓</span>`
+        : `${T('премия в таблице', 'premia w tabeli')} <b>${money(r.b)} zł</b>, ${T('по регламенту', 'wg regulaminu')} <b>${money(reg)} zł</b> <span class="oc-chip bad">${reg > r.b ? '+' : '−'}${money(Math.abs(reg - r.b))}</span><small class="sv-why">${T(`Норма ${r.c.norm} шт = ${C.ST[r.st].norm} × ${hm(r.h)}, сверх нормы ${int(r.c.above)} × ${String(r.c.rate).replace('.', ',')} zł. Проверь норму в таблице.`, `Norma ${r.c.norm} szt. = ${C.ST[r.st].norm} × ${hm(r.h)}, ponad normę ${int(r.c.above)} × ${String(r.c.rate).replace('.', ',')} zł. Sprawdź normę w tabeli.`)}</small>`);
+    }
+    return `<div class="sv-r${r.bad ? ' bad' : ''}"><div class="sv-rh"><span class="st-tag" style="background:${C.ST[r.st].col}">${C.ST[r.st].name}</span><b>${esc(svName(r.st))}</b><span class="sv-badge ${tag[0]}">${tag[1]}</span></div>${bits.map(b => `<div class="sv-l">${b}</div>`).join('')}</div>`;
+  };
+  // Итог: пики по регламенту × множитель + Indirect — так считает трекер.
+  const base = C.r2(sheet.reduce((s, r) => s + C.r2(r.c.bonus), 0)), bSum = sheet.every(r => r.b !== null) ? C.r2(sheet.reduce((s, r) => s + r.b, 0)) : null;
+  const inc = C.parseNum(sv.inc), ind = C.parseNum(sv.ind) || 0, sum = C.parseNum(sv.sum);
+  const pf = inc === null ? null : C.premiumFactor(inc), absT = autoHours(per.mk).absences;
+  const total = pf === null ? null : C.r2(base * pf + ind);
+  const tBase = C.r2(res.filter(r => r.t).reduce((s, r) => s + r.t.bonus, 0));
+  const fxs = v => String(v).replace('.', ',');
+  el.innerHTML = `
+    <h2 class="sec">${T('Сверка', 'Porównanie')} <small class="sv-per-l">${per2}</small></h2>
+    <div class="card sv-res">${res.map(line).join('')}</div>
+    <div class="card sv-total">
+      <div class="sv-kv"><span>${T('Пики по таблице, по регламенту', 'Piki z tabeli, wg regulaminu')}</span><b>${money(base)} zł</b></div>
+      ${bSum !== null ? `<div class="sv-kv"><span>Premia sztuki ${T('в таблице', 'w tabeli')}</span><b>${money(bSum)} zł${Math.abs(bSum - base) < 0.015 ? ' ✓' : ''}</b></div>` : ''}
+      <div class="sv-kv"><span>${T('Пики в трекере за период', 'Piki w trackerze za okres')}</span><b>${money(tBase)} zł</b></div>
+      ${pf === null ? `<p class="hint">${T('Впиши Suma incydentów — посчитаю итог с множителем.', 'Wpisz Suma incydentów — policzę sumę z mnożnikiem.')}</p>` : `
+      <div class="sv-kv"><span>${T('Инцидентов', 'Incydentów')}: ${inc} → Mnożnik</span><b>×${fxs(pf)}</b></div>
+      ${inc !== absT ? `<div class="oc-err sv-note warn">${T(`В трекере за ${MONTHS[+per.mk.slice(5) - 1]} отмечено пропусков: ${absT} (×${fxs(C.premiumFactor(absT))}). Отметь пропуск в календаре, чтобы премия на главной совпала с таблицей.`, `W trackerze za ${MONTHS[+per.mk.slice(5) - 1]} zaznaczono nieobecności: ${absT} (×${fxs(C.premiumFactor(absT))}). Zaznacz nieobecność w kalendarzu, żeby premia na głównej zgadzała się z tabelą.`)}</div>` : ''}
+      <div class="sv-kv big"><span>${T('Итог', 'Suma')}: ${money(base)} × ${fxs(pf)}${ind ? ` + Indirect ${money(ind)}` : ''}</span><b>${money(total)} zł</b></div>
+      ${sum !== null ? Math.abs(sum - total) < 0.015 ? `<p class="hint">Suma Premii ${T('в таблице', 'w tabeli')} ${money(sum)} zł ✓</p>`
+        : `<div class="oc-err sv-note">Suma Premii ${T('в таблице', 'w tabeli')}: <b>${money(sum)} zł</b>, ${T('трекер', 'tracker')}: <b>${money(total)} zł</b>.${svWhy(sum, base, bSum, ind, pf).map(x => `<span class="sv-why">• ${x}</span>`).join('')}</div>` : ''}`}
+    </div>
+    ${add.length ? `<div class="card sv-act"><p>${T(`Не записаны в трекере: <b>${add.map(r => esc(svName(r.st))).join(', ')}</b>. Допишу итоги таблицы, разложив по сменам ${per2} по графику — куски до 8 ч, в самые свободные дни. Записанные станции не трогаю.`, `Brak w trackerze: <b>${add.map(r => esc(svName(r.st))).join(', ')}</b>. Dopiszę sumy z tabeli, rozkładając na zmiany ${per2} według grafiku — po maks. 8 h, w najluźniejsze dni. Zapisanych stanowisk nie ruszam.`)}</p>
+      <button class="btn btn-acc btn-wide" data-act="sv-add">${T('Дописать', 'Dopisz')} ${add.length} ${P(add.length, 'станцию|станции|станций', 'stanowisko|stanowiska|stanowisk')}</button></div>`
+      : `<p class="hint" style="margin-top:12px">${T('Все станции из таблицы уже есть в трекере — дописывать нечего.', 'Wszystkie stanowiska z tabeli są już w trackerze — nie ma czego dopisywać.')}</p>`}
+    ${svUndoBtn()}`;
+}
+// Почему Suma Premii таблицы не равна итогу трекера: премия по станциям
+// (норма в таблице) и множитель, который таблица применяет и к Indirect.
+function svWhy(sum, base, bSum, ind, pf) {
+  const why = [], fxs = v => String(v).replace('.', ','), b0 = bSum ?? base, eq = (a, b) => Math.abs(a - b) < 0.015;
+  if (bSum !== null && !eq(bSum, base)) why.push(T(`премия по станциям: в таблице ${money(bSum)}, по регламенту ${money(base)} (${base > bSum ? '+' : '−'}${money(Math.abs(base - bSum))}) — см. станции выше`, `premia za stanowiska: w tabeli ${money(bSum)}, wg regulaminu ${money(base)} (${base > bSum ? '+' : '−'}${money(Math.abs(base - bSum))}) — patrz wyżej`));
+  if (ind && pf !== 1 && eq(sum, (b0 + ind) * pf)) why.push(T(`таблица умножает на ×${fxs(pf)} и Indirect: (${money(b0)} + ${money(ind)}) × ${fxs(pf)} = ${money(sum)}. Трекер множитель к Indirect не применяет`, `tabela mnoży przez ×${fxs(pf)} także Indirect: (${money(b0)} + ${money(ind)}) × ${fxs(pf)} = ${money(sum)}. Tracker nie stosuje mnożnika do Indirect`));
+  else if (!eq(sum, b0 * pf + ind)) why.push(T('итог не сходится ни одним способом — проверь Suma incydentów и Indirect', 'suma nie zgadza się żadnym sposobem — sprawdź Suma incydentów i Indirect'));
+  return why;
+}
+function svUndoBtn() {
+  const mk = C.monthKey(new Date()), n = DB.entries.filter(e => e.src === 'sheet' && e.shiftDate.slice(0, 7) === mk).length;
+  return n ? `<button class="btn btn-ghost btn-wide" style="margin-top:12px" data-act="sv-undo">${T('Убрать дописанное из таблицы', 'Usuń dopisane z tabeli')} (${n} ${P(n, 'запись|записи|записей', 'wpis|wpisy|wpisów')})</button>` : '';
+}
+function svInput(el) {
+  if (el.dataset.k) sv[el.dataset.k] = el.value.trim();
+  else { const r = sv.rows[el.dataset.st] = sv.rows[el.dataset.st] || {}; r[el.dataset.f] = el.value.trim(); }
+  const f = el.dataset.f, v = el.value.trim();
+  el.classList.toggle('bad', !!v && (f === 'h' ? C.parseDur(v) === null && !/^\d{1,3}(:\d{0,2}){0,2}$|^\d{1,3}[.,]$/.test(v) : (f === 'p' || f === 'b' || ['inc', 'ind', 'sum'].includes(el.dataset.k)) && C.parseNum(v) === null && !/^\d[\d\s]*[.,]?$/.test(v)));
+  renderSvRes();
+}
+function svPaste(el, e) {
+  const r = C.parseSheet(el.value), n = Object.keys(r.rows).length;
+  if (!n && !r.from && r.incidents === null) { if (e.inputType === 'insertFromPaste') toast(T('Не нашёл строк таблицы: нужны названия станций (AT, SIO, OS…) и часы', 'Nie znalazłem wierszy tabeli: potrzebne nazwy stanowisk (AT, SIO, OS…) i godziny')); return; }
+  if (n) { sv.rows = {}; for (const [st, x] of Object.entries(r.rows)) sv.rows[st] = { p: String(x.peaks), h: hms(x.hours), b: x.bonus === null ? '' : money(x.bonus).replace(/\s/g, '') }; }
+  if (r.from) sv.from = r.from;
+  if (r.to) sv.to = r.to;
+  if (r.incidents !== null) sv.inc = String(r.incidents);
+  if (r.indirect !== null) sv.ind = money(r.indirect).replace(/\s/g, '');
+  if (r.total !== null) sv.sum = money(r.total).replace(/\s/g, '');
+  if (C.SHEET_ST.slice(SV_MAIN).some(([st]) => r.rows[st])) sv.more = true;
+  haptic.ok(); renderStats();
+  toast(`${T('Взял из таблицы', 'Wzięte z tabeli')}: ${n} ${P(n, 'станция|станции|станций', 'stanowisko|stanowiska|stanowisk')}${r.from && r.to ? `, ${fmtD(r.from).slice(0, 5)}–${fmtD(r.to).slice(0, 5)}` : ''}`);
+}
+// Фото отчёта: сжимаем на телефоне до 1568 px по длинной стороне (больше
+// модель всё равно не разглядит), JPEG, и шлём в Edge Function. Там Claude
+// переписывает таблицу в строки; фото нигде не сохраняется.
+async function svShrink(file) {
+  const bmp = await createImageBitmap(file);
+  const k = Math.min(1, 1568 / Math.max(bmp.width, bmp.height));
+  const c = document.createElement('canvas'); c.width = Math.round(bmp.width * k); c.height = Math.round(bmp.height * k);
+  c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height); if (bmp.close) bmp.close();
+  const blob = await new Promise(r => c.toBlob(r, 'image/jpeg', 0.88));
+  if (!blob) throw new Error('shrink');
+  return new Promise((res, rej) => { const fr = new FileReader(); fr.onload = () => res(String(fr.result).split(',')[1] || ''); fr.onerror = () => rej(new Error('shrink')); fr.readAsDataURL(blob); });
+}
+async function svPhoto(file) {
+  sv.err = ''; sv.photo = null;
+  if (!IN_TG) { sv.err = T('Фото читает сервер трекера — открой трекер кнопкой в боте.', 'Zdjęcie czyta serwer trackera — otwórz tracker przyciskiem w bocie.'); return renderStats(); }
+  sv.busy = true; renderStats();
+  try {
+    const image = await svShrink(file);
+    const j = await api('stats_photo', { image, media: 'image/jpeg' }, 120000);
+    if (!j.readable || !j.rows.length) { sv.err = j.note || T('Не разобрал таблицу на фото. Сними ближе и ровнее, без бликов.', 'Nie odczytałem tabeli na zdjęciu. Zrób zdjęcie bliżej i prosto, bez odblasków.'); haptic.err(); return; }
+    const byName = Object.fromEntries(C.SHEET_ST.map(([st, n]) => [n.toUpperCase(), st])), skip = [];
+    sv.rows = {};
+    for (const r of j.rows) {
+      const st = byName[String(r.name).toUpperCase()];
+      if (!st) { if (C.parseNum(r.sztuki)) skip.push(r.name); continue; }
+      sv.rows[st] = { p: String(r.sztuki).replace(/\s/g, ''), h: r.czas, b: r.premia };
+    }
+    const d = k => C.sheetDate(j[k]);
+    if (d('od')) sv.from = d('od');
+    if (d('do')) sv.to = d('do');
+    sv.inc = j.suma_incydentow || ''; sv.ind = j.premia_indirect || ''; sv.sum = j.suma_premii || '';
+    if (C.SHEET_ST.slice(SV_MAIN).some(([st]) => sv.rows[st])) sv.more = true;
+    sv.photo = { n: Object.keys(sv.rows).length, skip, note: j.note || '' };
+    haptic.ok();
+  } catch (e) {
+    haptic.err();
+    sv.err = e.message === 'limit' ? T('Не больше 10 фото в сутки', 'Najwyżej 10 zdjęć na dobę')
+      : e.message === 'photo_off' ? T('Распознавание фото ещё не включено на сервере. Пока впиши числа руками или вставь текстом.', 'Rozpoznawanie zdjęć nie jest jeszcze włączone na serwerze. Na razie wpisz liczby ręcznie albo wklej tekst.')
+      : e.message === 'shrink' ? T('Не получилось открыть фото. Попробуй другой снимок.', 'Nie udało się otworzyć zdjęcia. Spróbuj innego.')
+      : e.name === 'AbortError' ? T('Сервер долго думал. Попробуй ещё раз.', 'Serwer myślał za długo. Spróbuj ponownie.')
+      : T('Не получилось прочитать фото. Попробуй ещё раз или впиши числа руками.', 'Nie udało się odczytać zdjęcia. Spróbuj ponownie albo wpisz liczby ręcznie.');
+  } finally { sv.busy = false; renderStats(); const fi = $('sv-file'); if (fi) fi.value = ''; }
+}
+
+// Дни для раскладки: смены по графику (без отпуска и пропусков), иначе дни
+// с записями, иначе все дни периода. Будущие дни не берём.
+function svDays(per) {
+  const today = C.iso(new Date()), days = [];
+  for (let d = per.from; d <= per.last && d <= today; d = C.addDays(d, 1)) days.push(d);
+  const work = days.filter(d => { const mk = d.slice(0, 7), n = +d.slice(8), p = plan(mk); return p && p.days[n] && !DB.urlop[mk]?.[n] && !DB.absent[mk]?.[n]; });
+  const withE = days.filter(d => DB.entries.some(e => e.shiftDate === d));
+  return work.length ? work : withE.length ? withE : days;
+}
+function svAdd() {
+  const { per, res } = svData(); if (per.err) return toast(per.err);
+  const add = res.filter(r => r.mode === 'add'); if (!add.length) return;
+  const days = svDays(per);
+  if (!days.length) return toast(T('В периоде нет прошедших дней', 'W okresie nie ma minionych dni'));
+  const over = add.find(r => r.h > days.length * 16);
+  if (over) return toast(T(`${svName(over.st)}: ${hm(over.h)} — больше, чем ${days.length} ${P(days.length, 'смена|смены|смен', 'zmiana|zmiany|zmian')} в периоде. Проверь даты.`, `${svName(over.st)}: ${hm(over.h)} — więcej niż ${days.length} ${P(days.length, 'zmiana|zmiany|zmian', 'zmiana|zmiany|zmian')} w okresie. Sprawdź daty.`));
+  const load = {}; DB.entries.forEach(e => { if (days.includes(e.shiftDate)) load[e.shiftDate] = (load[e.shiftDate] || 0) + e.hours; });
+  const parts = C.sheetSpread(add.map(r => ({ st: r.st, peaks: Math.round(r.p), hours: r.h })), days, 8, load);
+  const ids = new Set(DB.entries.map(e => e.id)), at = new Date().toTimeString().slice(0, 5);
+  let id = Date.now();
+  parts.forEach(x => { while (ids.has(id)) id++; ids.add(id);
+    DB.entries.push({ id, station: x.station, shiftDate: x.day, peaks: x.peaks, hours: x.hours, from: '', to: '', addedAt: at, src: 'sheet' }); });
+  save(); haptic.ok(); pushRank(); renderStats();
+  toast(`${T('Дописано', 'Dopisano')}: ${add.map(r => C.ST[r.st].name).join(', ')} — ${parts.length} ${P(parts.length, 'запись|записи|записей', 'wpis|wpisy|wpisów')}`);
+}
+
 function setSlipGot(id, day) {
   const s = DB.slips.find(x => x.id === id); if (!s) return;
   s.gotOn = RE_DAY.test(day) && day <= C.iso(new Date()) ? day : '';
@@ -1807,7 +2039,7 @@ function renderProfile() {
 const RENDER = {
   home: renderHome, peaks: renderPeaks, sched: renderSched, wallet: renderWallet, more: () => {},
   rating: renderRating, archive: renderArchive, odcinek: renderOdcinek, rates: renderRates, bhp: renderBhp, notes: renderNotes, profile: renderProfile,
-  box: renderBox, boxadm: renderBoxAdm,
+  box: renderBox, boxadm: renderBoxAdm, stats: renderStats,
 };
 function renderAll() { renderHeader(); (RENDER[STATE.stack[STATE.stack.length - 1] || STATE.tab] || renderHome)(); }
 
@@ -1926,6 +2158,17 @@ const ACT = {
     DB.lang = LANG; toast(T('Данные удалены', 'Dane usunięte')); go('home'); renderAll(); }),
   'reverify': el => reverify(el),
   'slip-pick': () => { $('slip-file').click(); },
+  // «Проверка»: прежний odcinek или новая сверка статистики с таблицей Uli Bonus
+  'check-pick': () => { haptic.pick(); sheet(`<h3>${T('Что проверяем?', 'Co sprawdzamy?')}</h3><div class="menu check-menu">
+    <button data-act="go" data-to="odcinek"><span>🧾</span><b>${T('Проверка odcinek', 'Sprawdzenie odcinka')}</b><small>${T('налоги, премия и дата зарплаты — как раньше', 'podatki, premia i data wypłaty — jak dotąd')}</small></button>
+    <button data-act="go" data-to="stats"><span>📊</span><b>${T('Проверка и сохранение статистики', 'Sprawdzenie i zapis statystyk')}<i class="new-tag">${T('новое', 'nowe')}</i></b><small>${T('таблица Uli Bonus против трекера: найду и допишу незаписанные станции', 'tabela Uli Bonus kontra tracker: znajdę i dopiszę brakujące stanowiska')}</small></button></div>`); },
+  'sv-more': () => { sv.more = !sv.more; haptic.pick(); renderStats(); },
+  'sv-photo': () => { if (!sv.busy) $('sv-file').click(); },
+  'sv-paste-tg': () => { sv.paste = !sv.paste; haptic.pick(); renderStats(); },
+  'sv-add': () => svAdd(),
+  'sv-undo': () => { const mk = C.monthKey(new Date()), n = DB.entries.filter(e => e.src === 'sheet' && e.shiftDate.slice(0, 7) === mk).length;
+    confirmSheet(T('Убрать дописанное?', 'Usunąć dopisane?'), T(`Удалю ${n} ${P(n, 'запись|записи|записей', 'wpis|wpisy|wpisów')}, добавленные сверкой с таблицей. Свои записи останутся.`, `Usunę ${n} ${P(n, 'wpis|wpisy|wpisów', 'wpis|wpisy|wpisów')} dodane z tabeli. Twoje wpisy zostaną.`), T('Убрать', 'Usuń'), () => {
+      DB.entries = DB.entries.filter(e => !(e.src === 'sheet' && e.shiftDate.slice(0, 7) === mk)); save(); pushRank(); renderStats(); toast(T('Дописанное из таблицы убрано', 'Dopisane z tabeli usunięte')); }); },
   'ind-open': () => { haptic.pick(); indSheet(indMonthDefault()); loadIndStats(); },
   'ind-month': el => { haptic.pick(); indSheet(el.dataset.v); },
   'ind-save': () => indSave(false),
@@ -1958,7 +2201,9 @@ document.addEventListener('change', e => {
   if (el.id === 'consent-cb') { $('consent-btn').disabled = !el.checked; return; }
   if (el.type === 'checkbox' && el.dataset.act && ACT[el.dataset.act]) ACT[el.dataset.act](el, e);
   if (el.id === 'slip-file') { if (el.files && el.files[0]) slipUpload(el.files[0]); return; }
+  if (el.id === 'sv-file') { if (el.files && el.files[0]) svPhoto(el.files[0]); return; }
   if (el.dataset.in === 'slip-got') { setSlipGot(el.dataset.id, el.value); return; }
+  if (el.dataset.in === 'sv' && el.type === 'date') { svInput(el); return; }
   if (el.dataset.in === 'birth') { DB.profile.birth = RE_DAY.test(el.value) ? el.value : ''; DB.profile.birthOk = false; save(); renderWallet(false); }
 });
 document.addEventListener('input', e => {
@@ -1967,6 +2212,8 @@ document.addEventListener('input', e => {
   else if (k === 'w') walletLive();
   else if (k === 'ind') indPreview();
   else if (k === 'box') boxInput();
+  else if (k === 'sv') svInput(e.target);
+  else if (k === 'sv-paste') svPaste(e.target, e);
   else if (k === 'ba') { const id = +e.target.dataset.id; boxAdm.drafts[id] = e.target.value; const b = document.querySelector(`[data-act="ba-reply"][data-id="${id}"]`); if (b) b.disabled = !e.target.value.trim(); }
   else if (k === 'pf') { DB.name = e.target.value.trim().slice(0, 40); save(); renderHeader(); pushRank(); pushProfile(); }
 });

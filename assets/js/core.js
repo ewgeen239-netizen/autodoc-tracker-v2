@@ -509,8 +509,101 @@
              actual: top ? top[0] : null, actualN: top ? top[1] : 0 };
   }
 
+  // ── сверка с таблицей Uli Bonus ───────────────────────────────────
+  // Строки таблицы «DIRECT» → станции трекера. Нормы совпадают с ST
+  // (AT 120 = PA, CON PIC 225 = PC, INV PIC 160 = PI…). Строк без пары
+  // (INV PLC, HR PIC, REC PO, PW PO, REC PAL, DIR REC INV) в трекере нет.
+  const SHEET_ST = [
+    ['pa', 'AT'], ['sio', 'SIO'], ['os', 'OS'], ['pc', 'CON PIC'], ['plc', 'CON PLC'], ['pi', 'INV PIC'],
+    ['op', 'OS PLC'], ['hr', 'DIR REC H/R'], ['dp', 'DIS PAL'], ['rod', 'REC OD'], ['pod', 'PW OD'], ['zk', 'OB Load'],
+  ];
+  const r4 = n => Math.round((n + Number.EPSILON) * 1e4) / 1e4;
+  // «33:40:25», «2:43», «7,5» → часы. Пусто или мусор → null.
+  function parseDur(s) {
+    const t = String(s ?? '').trim();
+    let m = t.match(/^(\d{1,3}):([0-5]?\d)(?::([0-5]?\d))?$/);
+    if (m) return +m[1] + +m[2] / 60 + (+m[3] || 0) / 3600;
+    m = t.replace(',', '.').match(/^\d{1,3}(\.\d+)?$/);
+    return m ? +m[0] : null;
+  }
+  // «6 837», «615,12 zł», «0,80» → число. «-», «41,3%», время → null.
+  function parseNum(s) {
+    const t = String(s ?? '').replace(/[\s  ]/g, '').replace(/(zł|zl|pln)$/i, '');
+    return /^-?\d+([.,]\d+)?$/.test(t) ? +t.replace(',', '.') : null;
+  }
+  const sheetDate = s => { const m = String(s || '').match(/(\d{1,2})\.(\d{1,2})\.(\d{2}|\d{4})\b/); if (!m) return '';
+    const y = m[3].length === 2 ? 2000 + +m[3] : +m[3]; return iso(new Date(y, +m[2] - 1, +m[1])); };
+  // Текст, скопированный из таблицы (ячейки через Tab) или набранный руками
+  // («AT 6837 33:40:25 615,12»). Берём штуки, «Czas + doliczony» (последнее
+  // время в строке — по нему таблица считает темп и норму) и премию.
+  const SHEET_LBL = [['incidents', /suma\s+incydent/i], ['mult', /mno[żz]nik\s+frekw/i], ['indirect', /premia\s+indirect/i],
+    ['total', /suma\s+premii/i], ['sztuki', /premia\s+sztuki/i], ['from', /^od\b/i], ['to', /^do\b/i]];
+  function parseSheet(text) {
+    const out = { rows: {}, from: '', to: '', incidents: null, mult: null, indirect: null, total: null, sztuki: null };
+    const names = SHEET_ST.flatMap(([k, n]) => [[k, n], [k, ST[k].name]]).sort((a, b) => b[1].length - a[1].length);
+    const isTime = c => /^\d{1,3}:\d{2}(:\d{2})?$/.test(String(c).trim());
+    const take = (k, rest) => {
+      const times = rest.filter(isTime), nums = rest.filter(c => !isTime(c)).map(parseNum);
+      const zl = rest.filter(c => /zł|zl/i.test(c));
+      const first = nums.findIndex(x => x !== null);
+      if (first < 0 || !times.length) return;
+      const peaks = nums[first] === ST[k].norm && rest.length > 3 ? nums[first + 1] : nums[first];
+      const hours = parseDur(times[times.length - 1]);
+      if (!(peaks > 0) || !(hours > 0)) return;
+      let bonus = zl.length ? parseNum(zl[zl.length - 1]) : null;
+      if (!zl.length) { const after = rest.slice(rest.lastIndexOf(times[times.length - 1]) + 1).map(parseNum).filter(x => x !== null && !Number.isInteger(x)); bonus = after.length ? after[after.length - 1] : null; }
+      out.rows[k] = { peaks: Math.round(peaks), hours: r4(hours), bonus: bonus !== null && bonus >= 0 ? bonus : null };
+    };
+    for (const raw of String(text || '').split(/\r?\n/)) {
+      const line = raw.replace(/[  ]/g, ' ').trim(); if (!line) continue;
+      if (line.includes('\t')) {
+        const cells = raw.split('\t').map(c => c.replace(/[  ]/g, ' ').trim());
+        cells.forEach((c, i) => {
+          const lb = SHEET_LBL.find(([, re]) => re.test(c));
+          if (lb) { const v = cells.slice(i + 1).find(x => x && x !== '-'); if (v !== undefined) setLbl(lb[0], v); }
+        });
+        const i = cells.findIndex(c => names.some(([, n]) => c.toUpperCase() === n.toUpperCase()));
+        if (i >= 0) take(names.find(([, n]) => cells[i].toUpperCase() === n.toUpperCase())[0], cells.slice(i + 1));
+        continue;
+      }
+      const lb = SHEET_LBL.find(([, re]) => re.test(line));
+      if (lb) { setLbl(lb[0], line.replace(lb[1], '').replace(/^[^\d-]*?(\d{1,2}:\d{2}\s+)?(?=[\d-])/, '').trim()); continue; }
+      const nm = names.find(([, n]) => new RegExp(`^${n.replace(/[/]/g, '\\/')}(?=\\s+[\\d-]|$)`, 'i').test(line));
+      if (nm) take(nm[0], line.slice(nm[1].length).trim().split(/\s+/));
+    }
+    function setLbl(k, v) {
+      if (k === 'from' || k === 'to') { const d = sheetDate(v); if (d) out[k] = d; return; }
+      const n = parseNum(String(v).split(/\s{2,}|\t/)[0]); if (n === null) return;
+      out[k] = k === 'incidents' ? Math.max(0, Math.round(n)) : n;
+    }
+    return out;
+  }
+  // Раскладка итогов станции по дням периода: куски до 8 ч, каждый — в самый
+  // свободный день (меньше всего часов от уже разложенного), станция не дважды
+  // в один день. Часы — с 4 знаками, чтобы сумма совпала с таблицей до секунды
+  // (иначе норма округлится в другую сторону).
+  function sheetSpread(items, days, chunk = 8, load = {}) {
+    const out = [], ld = Object.fromEntries(days.map(d => [d, +load[d] || 0]));
+    if (!days.length) return out;
+    for (const it of items) {
+      const n = Math.max(1, Math.min(days.length, it.peaks, Math.ceil(it.hours / chunk - 1e-9)));
+      const used = new Set();
+      let hLeft = it.hours, pLeft = it.peaks;
+      for (let i = 0; i < n; i++) {
+        const last = i === n - 1;
+        const h = last ? r4(hLeft) : r4(it.hours / n), p = last ? pLeft : Math.floor(it.peaks / n);
+        hLeft -= h; pLeft -= p;
+        const day = days.filter(d => !used.has(d)).reduce((a, d) => ld[d] < ld[a] - 1e-9 ? d : a);
+        used.add(day); ld[day] += h;
+        out.push({ station: it.st, day, peaks: p, hours: h });
+      }
+    }
+    return out.sort((a, b) => (a.day < b.day ? -1 : a.day > b.day ? 1 : 0));
+  }
+
   const Core = {
     ST, r2, rateFor, calc, monthAgg, monthBonus, monthSnapshot,
+    SHEET_ST, parseDur, parseNum, parseSheet, sheetSpread, sheetDate,
     slipCheck, isWorkday, payDeadline, payday, setLang,
     iso, monthKey, addDays, addMonths, hmMin, daysInMonth,
     SHIFT_CUT_H, shiftDayFrom, shiftToday, shiftYest, shiftBounds, startedShiftDay, minutesBetween, nightMinutes,

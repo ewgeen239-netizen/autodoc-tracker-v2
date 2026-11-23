@@ -17,11 +17,13 @@
 //   box_add  — скринька: идея, «не хватает», ошибка или жалоба (админам уходит сообщение)
 //   box_mine — свои записи скриньки со статусом и ответом
 //   box_list, box_set, box_del — только админ: все записи, статус/реакция/ответ, удаление
+//   stats_photo — фото отчёта Uli Bonus → строки таблицы (Claude читает картинку; фото не храним)
 // GET ?ics=<token> — лента смен для календаря телефона.
 //
 // Deploy:  supabase functions deploy api --no-verify-jwt
 // Secrets: BOT_TOKEN, PROJECT_URL, SERVICE_ROLE_KEY, [BOT_TOKENS], [PUB_SALT], [ALLOWED_ORIGINS],
-//          [ADMIN_IDS] (через запятую; иначе берутся из таблицы admins, её заполняет бот), [APP_URL]
+//          [ADMIN_IDS] (через запятую; иначе берутся из таблицы admins, её заполняет бот), [APP_URL],
+//          [ANTHROPIC_API_KEY] (без него распознавание фото отчётов выключено)
 
 import { icsCalendar, type IcsShift } from "./ics.ts";
 
@@ -37,6 +39,7 @@ const ORIGINS = (Deno.env.get("ALLOWED_ORIGINS") ?? "*").split(",").map(s => s.t
 const MAX_AGE_SEC = 24 * 60 * 60;
 const TEAMS = ["dark", "orange", "green"];
 const APP_URL = (Deno.env.get("APP_URL") ?? "https://ewgeen239-netizen.github.io/autodoc-tracker-v2/").replace(/\/?$/, "/");
+const ANTHROPIC_KEY = Deno.env.get("ANTHROPIC_API_KEY") ?? "";
 const ENV_ADMINS = (Deno.env.get("ADMIN_IDS") ?? "").split(",").map(s => s.trim()).filter(s => /^\d+$/.test(s));
 
 const enc = new TextEncoder();
@@ -174,6 +177,90 @@ function payDayOk(month: string, day: string): boolean {
   return t >= Date.UTC(y, m - 1, 20) && t < Date.UTC(y, m + 2, 1) && t <= Date.now() + 864e5;
 }
 
+// ── фото отчёта Uli Bonus ──
+// Работник фотографирует экран с таблицей, Claude переписывает строки в JSON.
+// Значения — строками, как на экране («6 837», «615,12», «33:40:25»): числа
+// разбирает приложение тем же кодом, что и вставку текста. Ни фото, ни цифры
+// не сохраняются — в photo_checks только uid и время, для лимита в сутки.
+const PHOTO_DAY_LIMIT = 10;
+const PHOTO_MAX_B64 = 3_000_000;
+const PHOTO_MEDIA = ["image/jpeg", "image/png", "image/webp"];
+const SHEET_NAMES = ["AT", "SIO", "OS", "CON PIC", "CON PLC", "INV PIC", "INV PLC", "HR PIC L", "HR PIC H", "OS PLC", "REC OD",
+  "REC PO", "PW OD", "PW PO", "REC PAL", "DIS PAL", "DIR REC INV", "DIR REC H/R", "OB Load"];
+const PHOTO_FIELDS = ["od", "do", "premia_sztuki", "premia_indirect", "suma_incydentow", "mnoznik", "suma_premii"] as const;
+const STR = { type: "string" };
+const PHOTO_SCHEMA = {
+  type: "object", additionalProperties: false,
+  required: ["readable", "note", "rows", ...PHOTO_FIELDS],
+  properties: {
+    readable: { type: "boolean" }, note: STR,
+    ...Object.fromEntries(PHOTO_FIELDS.map(k => [k, STR])),
+    rows: { type: "array", items: { type: "object", additionalProperties: false, required: ["name", "sztuki", "czas_doliczony", "premia"],
+      properties: { name: { type: "string", enum: SHEET_NAMES }, sztuki: STR, czas_doliczony: STR, premia: STR } } },
+  },
+};
+const PHOTO_PROMPT = `You read photos of the "Uli Bonus" Google Sheet: a Polish warehouse bonus calculator, often photographed from a monitor at an angle.
+Copy values exactly as they are displayed. Never calculate, round, or guess a value; if a cell is unreadable, return "" for it.
+DIRECT table: one entry per row that has data in the "Sztuki" column (skip rows where it is "-" or empty).
+- name: the row label (first column of the table).
+- sztuki: the "Sztuki" column, digits as shown (for example "6 837").
+- czas_doliczony: the "Czas + doliczony" column, H:MM:SS. Not "Czas" and not "Czas doliczony".
+- premia: the last column "Premia", the number without "zł" (for example "615,12").
+Left panel: premia_sztuki ("Premia sztuki"), premia_indirect ("Premia indirect"), suma_premii ("Suma Premii"), suma_incydentow ("Suma Incydentów"), mnoznik ("Mnożnik frekwencji"); od and do: the two dates under "OKRES PREMII" (OD 6:00, DO 6:00) as DD.MM.YY. Numbers without "zł".
+Do not return the worker's name or ID.
+readable: false if the photo is not this sheet or the DIRECT table cannot be read. note: one short sentence in Russian about what made reading hard (glare, blur, cut off columns), or "".`;
+
+type ClaudeMsg = { stop_reason: string | null; content: { type: string; text?: string }[] };
+async function askClaude(params: Record<string, unknown>): Promise<ClaudeMsg> {
+  const stub = (globalThis as Record<string, unknown>).__claudeStub as ((p: unknown) => Promise<ClaudeMsg>) | undefined;
+  if (stub) return stub(params);                                    // тесты
+  const { default: Anthropic } = await import("npm:@anthropic-ai/sdk@1.8.0");
+  const client = new Anthropic({ apiKey: ANTHROPIC_KEY, timeout: 100_000, maxRetries: 1 });
+  try {
+    // запасная модель, если основная откажется по правилам безопасности
+    return await client.beta.messages.create({ ...params, betas: ["server-side-fallback-2026-07-01"], fallbacks: "default" } as never) as unknown as ClaudeMsg;
+  } catch (e) {
+    if (!(e instanceof Anthropic.BadRequestError)) throw e;
+    return await client.messages.create(params as never) as unknown as ClaudeMsg;
+  }
+}
+
+async function readSheetPhoto(image: string, media: string) {
+  const msg = await askClaude({
+    model: "claude-opus-5-5", max_tokens: 16000, system: PHOTO_PROMPT,
+    output_config: { format: { type: "json_schema", schema: PHOTO_SCHEMA } },
+    messages: [{ role: "user", content: [
+      { type: "image", source: { type: "base64", media_type: media, data: image } },
+      { type: "text", text: "Перепиши таблицу с этого фото." },
+    ] }],
+  });
+  if (msg.stop_reason === "refusal") return { error: "refusal" };
+  if (msg.stop_reason === "max_tokens") return { error: "cut" };
+  const raw = msg.content.filter(b => b.type === "text").map(b => b.text ?? "").join("");
+  let d: Record<string, unknown>;
+  try { d = JSON.parse(raw); } catch { return { error: "unreadable" }; }
+  const cell = (v: unknown) => clean(v, 24);
+  const seen = new Set<string>();
+  const rows = (Array.isArray(d.rows) ? d.rows : []).filter((r: Record<string, unknown>) => r && SHEET_NAMES.includes(String(r.name)) && !seen.has(String(r.name)) && seen.add(String(r.name)))
+    .slice(0, SHEET_NAMES.length)
+    .map((r: Record<string, unknown>) => ({ name: String(r.name), sztuki: cell(r.sztuki), czas: cell(r.czas_doliczony), premia: cell(r.premia) }));
+  return { data: { readable: d.readable === true, note: clean(d.note, 200), rows, ...Object.fromEntries(PHOTO_FIELDS.map(k => [k, cell(d[k])])) } };
+}
+// Лимит в сутки: по таблице photo_checks, а если её ещё нет — в памяти инстанса.
+const photoMem = new Map<string, number[]>();
+async function photoLimited(uid: string): Promise<boolean> {
+  const since = Date.now() - 864e5;
+  const r = await db(`photo_checks?uid=eq.${uid}&created_at=gte.${encodeURIComponent(new Date(since).toISOString())}&select=id&limit=${PHOTO_DAY_LIMIT}`).catch(() => null);
+  if (r && r.ok) return (await r.json()).length >= PHOTO_DAY_LIMIT;
+  const hits = (photoMem.get(uid) ?? []).filter(t => t > since);
+  photoMem.set(uid, hits);
+  return hits.length >= PHOTO_DAY_LIMIT;
+}
+function photoLog(uid: string, ok: boolean) {
+  photoMem.set(uid, [...(photoMem.get(uid) ?? []), Date.now()]);
+  return db("photo_checks", { method: "POST", headers: { Prefer: "return=minimal" }, body: JSON.stringify({ uid, ok }) }).catch(() => null);
+}
+
 Deno.serve(async (req) => {
   const C = cors(req);
   const json = (obj: unknown, status = 200) =>
@@ -192,8 +279,9 @@ Deno.serve(async (req) => {
   let body: Record<string, unknown>;
   try {
     const raw = await req.text();
-    if (raw.length > 16_384) return json({ error: "too large" }, 413);
+    if (raw.length > PHOTO_MAX_B64 + 8_192) return json({ error: "too large" }, 413);
     body = JSON.parse(raw);
+    if (raw.length > 16_384 && body.action !== "stats_photo") return json({ error: "too large" }, 413);
   } catch { return json({ error: "bad json" }, 400); }
 
   const { user, reason } = await verifyInitData(String(body.initData ?? ""));
@@ -203,7 +291,7 @@ Deno.serve(async (req) => {
   }
   const uid = String(user.id);
   const action = String(body.action ?? "");
-  if (tooFast(`${uid}:${action}`, action === "hello" || action === "box_set" ? 300 : 1000)) return json({ error: "slow down" }, 429);
+  if (tooFast(`${uid}:${action}`, action === "hello" || action === "box_set" ? 300 : action === "stats_photo" ? 5000 : 1000)) return json({ error: "slow down" }, 429);
 
   try {
     switch (action) {
@@ -474,6 +562,19 @@ Deno.serve(async (req) => {
         if (!Number.isSafeInteger(id) || id < 1) return json({ error: "bad input" }, 422);
         const d = await db(`feedback?id=eq.${id}`, { method: "DELETE", headers: { Prefer: "return=minimal" } });
         return d.ok ? json({ ok: true }) : json({ error: "db" }, 500);
+      }
+
+      case "stats_photo": {
+        if (!ANTHROPIC_KEY && !(globalThis as Record<string, unknown>).__claudeStub) return json({ error: "photo_off" }, 503);
+        const media = String(body.media ?? ""), image = String(body.image ?? "");
+        if (!PHOTO_MEDIA.includes(media) || image.length < 1000 || image.length > PHOTO_MAX_B64 || !/^[A-Za-z0-9+/]+={0,2}$/.test(image))
+          return json({ error: "bad input" }, 422);
+        if (await photoLimited(uid)) return json({ error: "limit", limit: PHOTO_DAY_LIMIT }, 429);
+        let r: Awaited<ReturnType<typeof readSheetPhoto>>;
+        try { r = await readSheetPhoto(image, media); }
+        catch (e) { console.error("stats_photo:", e); await photoLog(uid, false); return json({ error: "photo_failed" }, 502); }
+        await photoLog(uid, !r.error && !!r.data?.readable);
+        return r.error ? json({ error: r.error }, 422) : json({ ok: true, ...r.data });
       }
 
       default:
