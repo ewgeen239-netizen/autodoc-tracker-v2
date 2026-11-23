@@ -275,5 +275,57 @@ t('дата зарплаты: до 10-го, выходные и опыт люд�
   assert.equal(C.payday('2026-09', { '2026-09': { '2026-10-08': 3, '2026-10-09': 1 } }).actual, '2026-10-08');
 });
 
+// Сверка с таблицей Uli Bonus. Числа выдуманные, формат — как при копировании
+// из Google Таблиц (ячейки через Tab, пробел в тысячах, «zł» в деньгах).
+t('таблица Uli Bonus: строки станций, frekwencja и период', () => {
+  const row = (...c) => c.join('\t');
+  const txt = [
+    row('Jan Testowy', '1234', '', 'AT', '120', '3 000', '-', '15:50:00', '-', '40,0%', '0:10:00', '16:00:00', '187,5', '156%', '1 920', '1 080', '0,220 zł', '237,60 zł'),
+    row('', '', '', 'OS', '45', '700', '-', '11:45:00', '-', '30,0%', '0:15:00', '12:00:00', '58,3', '130%', '540', '160', '0,631 zł', '100,96 zł'),
+    row('Premia sztuki', '338,56 zł', '', 'INV PLC', '315', '-', '-', '-', '-', '-', '-', '-', '-', '-', '-', '-', '- zł', '- zł'),
+    row('Premia indirect', '10,00 zł', '', 'OS PLC', '144', '-', '-', '-'),
+    row('Suma incydentów', '1'), row('Mnożnik frekwencji', '0,80'), row('Suma Premii', '278,85 zł'),
+    row('OD 6:00', '01.11.26'), row('DO 6:00', '08.11.26'),
+  ].join('\n');
+  const s = C.parseSheet(txt);
+  assert.deepEqual(s.rows.pa, { peaks: 3000, hours: 16, bonus: 237.6 });
+  assert.deepEqual(s.rows.os, { peaks: 700, hours: 12, bonus: 100.96 });
+  assert.equal(Object.keys(s.rows).length, 2);                 // пустые OS PLC и INV PLC не берём
+  assert.equal(s.from, '2026-11-01'); assert.equal(s.to, '2026-11-08');
+  assert.equal(s.incidents, 1); assert.equal(s.mult, 0.8); assert.equal(s.indirect, 10); assert.equal(s.total, 278.85); assert.equal(s.sztuki, 338.56);
+  // таблица считает так же, как трекер: норма и ставка по «Czas + doliczony»
+  assert.equal(r(C.calc('pa', 3000, 16).bonus), 237.6);
+  assert.equal(r(C.calc('os', 700, 12).bonus), 100.96);
+  // руками набранная строка и время с секундами
+  assert.deepEqual(C.parseSheet('CON PIC 1500 4:30:00 98,70').rows.pc, { peaks: 1500, hours: 4.5, bonus: 98.7 });
+  assert.equal(C.parseSheet('HR PIC L\t120\t50\t1:00:00').rows.hr, undefined);    // не путаем с DIR REC H/R
+  assert.equal(C.parseDur('33:40:25').toFixed(4), '33.6736');
+  assert.equal(C.parseDur('7,5'), 7.5); assert.equal(C.parseDur('1:75'), null);
+  assert.equal(C.parseNum('1 060,94 zł'), 1060.94); assert.equal(C.parseNum('41,3%'), null); assert.equal(C.parseNum('-'), null);
+});
+
+t('раскладка итогов таблицы по сменам: суммы точные, куски ≤ 8 ч', () => {
+  const days = ['2026-11-02', '2026-11-03', '2026-11-04', '2026-11-05', '2026-11-06'];
+  const items = [{ st: 'pa', peaks: 3001, hours: 33.6736 }, { st: 'pc', peaks: 900, hours: 3.2783 }, { st: 'sio', peaks: 2, hours: 20 }];
+  const out = C.sheetSpread(items, days);
+  for (const it of items) {
+    const es = out.filter(e => e.station === it.st);
+    assert.equal(es.reduce((s, e) => s + e.peaks, 0), it.peaks);
+    assert.ok(Math.abs(es.reduce((s, e) => s + e.hours, 0) - it.hours) < 1e-6);
+    assert.equal(new Set(es.map(e => e.day)).size, es.length);   // станция — не дважды в один день
+    assert.ok(es.every(e => e.peaks > 0 && e.hours > 0 && e.hours <= 16));
+  }
+  assert.equal(out.filter(e => e.station === 'pa').length, 5);
+  assert.ok(out.filter(e => e.station === 'pa').every(e => e.hours <= 8));
+  assert.equal(out.filter(e => e.station === 'sio').length, 2);  // 2 штуки — не больше 2 кусков
+  const load = d => out.filter(e => e.day === d).reduce((s, e) => s + e.hours, 0);
+  assert.ok(Math.max(...days.map(load)) - Math.min(...days.map(load)) <= Math.max(...out.map(e => e.hours)));   // дни загружены ровно
+  // уже записанные часы дня тоже учитываются: занятый день получает меньше
+  const busy = C.sheetSpread([{ st: 'pc', peaks: 100, hours: 3 }], days, 8, { '2026-11-02': 8 });
+  assert.notEqual(busy[0].day, '2026-11-02');
+  assert.equal(C.calc('pa', 3001, 33.6736).bonus, C.calc('pa', ...['peaks', 'hours'].map(k => out.filter(e => e.station === 'pa').reduce((s, e) => s + e[k], 0))).bonus);
+  assert.deepEqual(C.sheetSpread(items, []), []);
+});
+
 function r(x) { return Math.round(x * 100) / 100; }
 console.log(`\n${n} проверок пройдено`);
