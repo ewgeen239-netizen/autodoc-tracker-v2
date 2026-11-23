@@ -234,4 +234,29 @@ await t('скринька: аноним скрыт от админа; не ад�
     assert.equal(h.admin, true);
   } finally { globalThis.fetch = real; }
 });
+await t('stats_photo: фото → строки таблицы, мусор и лишнее отброшены', async () => {
+  const seen = [];
+  globalThis.__claudeStub = async p => { seen.push(p); return { stop_reason: 'end_turn', content: [{ type: 'text', text: JSON.stringify({
+    readable: true, note: '', od: '01.11.26', do: '10.11.26', premia_sztuki: '338,56', premia_indirect: '10,00', suma_incydentow: '1', mnoznik: '0,80', suma_premii: '278,85',
+    rows: [{ name: 'AT', sztuki: '3 000', czas_doliczony: '16:00:00', premia: '237,60' }, { name: 'AT', sztuki: '1', czas_doliczony: '1:00:00', premia: '' },
+      { name: 'XX', sztuki: '5', czas_doliczony: '1:00:00', premia: '' }, { name: 'OS', sztuki: '<b>700</b>', czas_doliczony: '12:00:00', premia: '100,96' }],
+    pracownik: 'Jan Testowy' }) }] }; };
+  try {
+    const img = 'A'.repeat(2000);
+    const bad = await post({ initData: initData({ id: 901 }), action: 'stats_photo', media: 'image/gif', image: img });
+    assert.equal(bad.status, 422);
+    const r = await post({ initData: initData({ id: 902 }), action: 'stats_photo', media: 'image/jpeg', image: img });
+    const j = await r.json();
+    assert.equal(r.status, 200); assert.equal(j.readable, true);
+    assert.deepEqual(j.rows, [{ name: 'AT', sztuki: '3 000', czas: '16:00:00', premia: '237,60' }, { name: 'OS', sztuki: 'b700/b', czas: '12:00:00', premia: '100,96' }]);
+    assert.equal(j.od, '01.11.26'); assert.equal(j.suma_incydentow, '1'); assert.equal(j.pracownik, undefined);
+    assert.equal(seen[0].model, 'claude-opus-5-5'); assert.equal(seen[0].messages[0].content[0].source.media_type, 'image/jpeg');
+    assert.ok(calls.some(c => c.url.endsWith('/photo_checks') && c.body.uid === '902' && c.body.ok === true));   // в журнал — только uid и ok
+    globalThis.__claudeStub = async () => ({ stop_reason: 'refusal', content: [] });
+    const rf = await post({ initData: initData({ id: 903 }), action: 'stats_photo', media: 'image/png', image: img });
+    assert.equal(rf.status, 422); assert.equal((await rf.json()).error, 'refusal');
+    const big = await post({ initData: initData({ id: 904 }), action: 'hello', pad: 'x'.repeat(20000) });
+    assert.equal(big.status, 413);                                           // большой запрос — только для фото
+  } finally { delete globalThis.__claudeStub; }
+});
 console.log(`\n${n} проверок пройдено`);

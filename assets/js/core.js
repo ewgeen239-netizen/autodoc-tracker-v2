@@ -603,7 +603,7 @@
 
   const Core = {
     ST, r2, rateFor, calc, monthAgg, monthBonus, monthSnapshot,
-    SHEET_ST, parseDur, parseNum, parseSheet, sheetSpread,
+    SHEET_ST, parseDur, parseNum, parseSheet, sheetSpread, sheetDate,
     slipCheck, isWorkday, payDeadline, payday, setLang,
     iso, monthKey, addDays, addMonths, hmMin, daysInMonth,
     SHIFT_CUT_H, shiftDayFrom, shiftToday, shiftYest, shiftBounds, startedShiftDay, minutesBetween, nightMinutes,

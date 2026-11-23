@@ -6,7 +6,7 @@
 'use strict';
 
 const C = window.Core, CFG = window.APP_CONFIG;
-const APP_VERSION = '20261123.2036';                                  // ставит tools/bump_version.py
+const APP_VERSION = '20261123.2041';                                  // ставит tools/bump_version.py
 // Скрипт Telegram создаёт WebApp и в обычном браузере — тогда это пустышка
 // версии 6.0. Работаем с ним только внутри Telegram, где есть подписанный initData.
 const TG_RAW = window.Telegram && window.Telegram.WebApp;
@@ -1517,7 +1517,7 @@ async function slipUpload(file) {
 // Таблица Uli Bonus (лист W1…W6) против записей трекера за тот же период.
 // Станции, которые уже записаны, не трогаем — только показываем разницу.
 // Станции без записей дописываем итогами таблицы, разложив по сменам периода.
-const sv = { from: '', to: '', rows: {}, inc: '', ind: '', sum: '', more: false };
+const sv = { from: '', to: '', rows: {}, inc: '', ind: '', sum: '', more: false, busy: false, err: '', photo: null, paste: false };
 const SV_MAIN = 6;                                   // первые строки таблицы видны сразу
 const hms = h => { const s = Math.round((+h || 0) * 3600); return `${Math.floor(s / 3600)}:${String(Math.floor(s / 60) % 60).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`; };
 const hm = h => hms(h).slice(0, -3);
@@ -1564,12 +1564,17 @@ function renderStats() {
   const num = (k, label, ph) => `<label class="field"><span>${label}</span><input class="in" inputmode="decimal" autocomplete="off" placeholder="${ph}" value="${esc(sv[k])}" data-in="sv" data-k="${k}"></label>`;
   $('stats').innerHTML = `
     <div class="card">
-      <p>${T('Сверь трекер с таблицей Uli Bonus. Впиши строки таблицы или вставь их целиком — трекер найдёт станции, которые ты не записывал, и допишет их. Что уже записано, не трогаем: только покажем разницу.', 'Porównaj tracker z tabelą Uli Bonus. Wpisz wiersze tabeli albo wklej je w całości — tracker znajdzie stanowiska, których nie zapisałeś, i je dopisze. Tego, co już zapisane, nie ruszamy: pokażemy tylko różnicę.')}</p>
+      <p>${T('Сверь трекер с отчётом Uli Bonus. Сфотографируй отчёт — трекер найдёт станции, которые ты не записывал, и допишет их. Что уже записано, не трогаем: только покажем разницу.', 'Porównaj tracker z raportem Uli Bonus. Zrób zdjęcie raportu — tracker znajdzie stanowiska, których nie zapisałeś, i je dopisze. Tego, co już zapisane, nie ruszamy: pokażemy tylko różnicę.')}</p>
       <div class="sv-per">
         <label class="field"><span>${T('С (OD 6:00)', 'Od (OD 6:00)')}</span><input class="in" type="date" value="${esc(sv.from)}" data-in="sv" data-k="from"></label>
         <label class="field"><span>${T('До (DO 6:00)', 'Do (DO 6:00)')}</span><input class="in" type="date" value="${esc(sv.to)}" data-in="sv" data-k="to"></label>
       </div>
-      <textarea class="bx-in sv-paste" rows="3" data-in="sv-paste" placeholder="${esc(T('Вставь сюда строки из таблицы: выдели в Google Таблицах от «DIRECT» до «Premia» и скопируй', 'Wklej tu wiersze z tabeli: zaznacz w Arkuszach Google od «DIRECT» do «Premia» i skopiuj'))}"></textarea>
+      <button class="btn btn-acc btn-wide" data-act="sv-photo" ${sv.busy ? 'disabled' : ''}>${sv.busy ? T('Читаю фото… до минуты', 'Czytam zdjęcie… do minuty') : `📷 ${T('Фото отчёта Uli Bonus', 'Zdjęcie raportu Uli Bonus')}`}</button>
+      <p class="hint">${T('Сфотографируй экран с таблицей целиком: слева панель с премией и OKRES PREMII, справа DIRECT. Трекер перепишет цифры в поля ниже — сверь их с экраном.', 'Zrób zdjęcie całego ekranu z tabelą: po lewej panel z premią i OKRES PREMII, po prawej DIRECT. Tracker przepisze liczby do pól poniżej — porównaj je z ekranem.')}</p>
+      ${sv.err ? `<div class="oc-err" style="margin:10px 0 0">${esc(sv.err)}</div>` : ''}
+      ${sv.photo ? `<div class="oc-err sv-note warn" style="margin:10px 0 0">${T(`С фото взято: ${sv.photo.n} ${P(sv.photo.n, 'станция|станции|станций', 'stanowisko|stanowiska|stanowisk')}. Сверь числа с экраном, прежде чем дописывать.`, `Ze zdjęcia: ${sv.photo.n} ${P(sv.photo.n, 'stanowisko|stanowiska|stanowisk', 'stanowisko|stanowiska|stanowisk')}. Porównaj liczby z ekranem, zanim dopiszesz.`)}${sv.photo.skip.length ? `<span class="sv-why">${T('Таких станций в трекере нет', 'Takich stanowisk nie ma w trackerze')}: ${esc(sv.photo.skip.join(', '))}</span>` : ''}${sv.photo.note ? `<span class="sv-why">${esc(sv.photo.note)}</span>` : ''}</div>` : ''}
+      <button class="sv-more" data-act="sv-paste-tg">${sv.paste ? T('Скрыть вставку текстом', 'Ukryj wklejanie tekstu') : T('Нет фото? Вставь строки текстом из Google Таблиц', 'Brak zdjęcia? Wklej wiersze tekstem z Arkuszy Google')}</button>
+      ${sv.paste ? `<textarea class="bx-in sv-paste" rows="3" data-in="sv-paste" placeholder="${esc(T('Выдели в Google Таблицах от «DIRECT» до «Premia», скопируй и вставь сюда', 'Zaznacz w Arkuszach Google od «DIRECT» do «Premia», skopiuj i wklej tutaj'))}"></textarea>` : ''}
     </div>
     <h2 class="sec">${T('Станции из таблицы', 'Stanowiska z tabeli')}</h2>
     <div class="card sv-tab">
@@ -1668,6 +1673,50 @@ function svPaste(el, e) {
   haptic.ok(); renderStats();
   toast(`${T('Взял из таблицы', 'Wzięte z tabeli')}: ${n} ${P(n, 'станция|станции|станций', 'stanowisko|stanowiska|stanowisk')}${r.from && r.to ? `, ${fmtD(r.from).slice(0, 5)}–${fmtD(r.to).slice(0, 5)}` : ''}`);
 }
+// Фото отчёта: сжимаем на телефоне до 1568 px по длинной стороне (больше
+// модель всё равно не разглядит), JPEG, и шлём в Edge Function. Там Claude
+// переписывает таблицу в строки; фото нигде не сохраняется.
+async function svShrink(file) {
+  const bmp = await createImageBitmap(file);
+  const k = Math.min(1, 1568 / Math.max(bmp.width, bmp.height));
+  const c = document.createElement('canvas'); c.width = Math.round(bmp.width * k); c.height = Math.round(bmp.height * k);
+  c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height); if (bmp.close) bmp.close();
+  const blob = await new Promise(r => c.toBlob(r, 'image/jpeg', 0.88));
+  if (!blob) throw new Error('shrink');
+  return new Promise((res, rej) => { const fr = new FileReader(); fr.onload = () => res(String(fr.result).split(',')[1] || ''); fr.onerror = () => rej(new Error('shrink')); fr.readAsDataURL(blob); });
+}
+async function svPhoto(file) {
+  sv.err = ''; sv.photo = null;
+  if (!IN_TG) { sv.err = T('Фото читает сервер трекера — открой трекер кнопкой в боте.', 'Zdjęcie czyta serwer trackera — otwórz tracker przyciskiem w bocie.'); return renderStats(); }
+  sv.busy = true; renderStats();
+  try {
+    const image = await svShrink(file);
+    const j = await api('stats_photo', { image, media: 'image/jpeg' }, 120000);
+    if (!j.readable || !j.rows.length) { sv.err = j.note || T('Не разобрал таблицу на фото. Сними ближе и ровнее, без бликов.', 'Nie odczytałem tabeli na zdjęciu. Zrób zdjęcie bliżej i prosto, bez odblasków.'); haptic.err(); return; }
+    const byName = Object.fromEntries(C.SHEET_ST.map(([st, n]) => [n.toUpperCase(), st])), skip = [];
+    sv.rows = {};
+    for (const r of j.rows) {
+      const st = byName[String(r.name).toUpperCase()];
+      if (!st) { if (C.parseNum(r.sztuki)) skip.push(r.name); continue; }
+      sv.rows[st] = { p: String(r.sztuki).replace(/\s/g, ''), h: r.czas, b: r.premia };
+    }
+    const d = k => C.sheetDate(j[k]);
+    if (d('od')) sv.from = d('od');
+    if (d('do')) sv.to = d('do');
+    sv.inc = j.suma_incydentow || ''; sv.ind = j.premia_indirect || ''; sv.sum = j.suma_premii || '';
+    if (C.SHEET_ST.slice(SV_MAIN).some(([st]) => sv.rows[st])) sv.more = true;
+    sv.photo = { n: Object.keys(sv.rows).length, skip, note: j.note || '' };
+    haptic.ok();
+  } catch (e) {
+    haptic.err();
+    sv.err = e.message === 'limit' ? T('Не больше 10 фото в сутки', 'Najwyżej 10 zdjęć na dobę')
+      : e.message === 'photo_off' ? T('Распознавание фото ещё не включено на сервере. Пока впиши числа руками или вставь текстом.', 'Rozpoznawanie zdjęć nie jest jeszcze włączone na serwerze. Na razie wpisz liczby ręcznie albo wklej tekst.')
+      : e.message === 'shrink' ? T('Не получилось открыть фото. Попробуй другой снимок.', 'Nie udało się otworzyć zdjęcia. Spróbuj innego.')
+      : e.name === 'AbortError' ? T('Сервер долго думал. Попробуй ещё раз.', 'Serwer myślał za długo. Spróbuj ponownie.')
+      : T('Не получилось прочитать фото. Попробуй ещё раз или впиши числа руками.', 'Nie udało się odczytać zdjęcia. Spróbuj ponownie albo wpisz liczby ręcznie.');
+  } finally { sv.busy = false; renderStats(); const fi = $('sv-file'); if (fi) fi.value = ''; }
+}
+
 // Дни для раскладки: смены по графику (без отпуска и пропусков), иначе дни
 // с записями, иначе все дни периода. Будущие дни не берём.
 function svDays(per) {
@@ -2114,6 +2163,8 @@ const ACT = {
     <button data-act="go" data-to="odcinek"><span>🧾</span><b>${T('Проверка odcinek', 'Sprawdzenie odcinka')}</b><small>${T('налоги, премия и дата зарплаты — как раньше', 'podatki, premia i data wypłaty — jak dotąd')}</small></button>
     <button data-act="go" data-to="stats"><span>📊</span><b>${T('Проверка и сохранение статистики', 'Sprawdzenie i zapis statystyk')}<i class="new-tag">${T('новое', 'nowe')}</i></b><small>${T('таблица Uli Bonus против трекера: найду и допишу незаписанные станции', 'tabela Uli Bonus kontra tracker: znajdę i dopiszę brakujące stanowiska')}</small></button></div>`); },
   'sv-more': () => { sv.more = !sv.more; haptic.pick(); renderStats(); },
+  'sv-photo': () => { if (!sv.busy) $('sv-file').click(); },
+  'sv-paste-tg': () => { sv.paste = !sv.paste; haptic.pick(); renderStats(); },
   'sv-add': () => svAdd(),
   'sv-undo': () => { const mk = C.monthKey(new Date()), n = DB.entries.filter(e => e.src === 'sheet' && e.shiftDate.slice(0, 7) === mk).length;
     confirmSheet(T('Убрать дописанное?', 'Usunąć dopisane?'), T(`Удалю ${n} ${P(n, 'запись|записи|записей', 'wpis|wpisy|wpisów')}, добавленные сверкой с таблицей. Свои записи останутся.`, `Usunę ${n} ${P(n, 'wpis|wpisy|wpisów', 'wpis|wpisy|wpisów')} dodane z tabeli. Twoje wpisy zostaną.`), T('Убрать', 'Usuń'), () => {
@@ -2150,6 +2201,7 @@ document.addEventListener('change', e => {
   if (el.id === 'consent-cb') { $('consent-btn').disabled = !el.checked; return; }
   if (el.type === 'checkbox' && el.dataset.act && ACT[el.dataset.act]) ACT[el.dataset.act](el, e);
   if (el.id === 'slip-file') { if (el.files && el.files[0]) slipUpload(el.files[0]); return; }
+  if (el.id === 'sv-file') { if (el.files && el.files[0]) svPhoto(el.files[0]); return; }
   if (el.dataset.in === 'slip-got') { setSlipGot(el.dataset.id, el.value); return; }
   if (el.dataset.in === 'sv' && el.type === 'date') { svInput(el); return; }
   if (el.dataset.in === 'birth') { DB.profile.birth = RE_DAY.test(el.value) ? el.value : ''; DB.profile.birthOk = false; save(); renderWallet(false); }
