@@ -6,7 +6,7 @@
 'use strict';
 
 const C = window.Core, CFG = window.APP_CONFIG;
-const APP_VERSION = '20261123.2041';                                  // ставит tools/bump_version.py
+const APP_VERSION = '20261124.0717';                                  // ставит tools/bump_version.py
 // Скрипт Telegram создаёт WebApp и в обычном браузере — тогда это пустышка
 // версии 6.0. Работаем с ним только внутри Telegram, где есть подписанный initData.
 const TG_RAW = window.Telegram && window.Telegram.WebApp;
@@ -1569,10 +1569,14 @@ function renderStats() {
         <label class="field"><span>${T('С (OD 6:00)', 'Od (OD 6:00)')}</span><input class="in" type="date" value="${esc(sv.from)}" data-in="sv" data-k="from"></label>
         <label class="field"><span>${T('До (DO 6:00)', 'Do (DO 6:00)')}</span><input class="in" type="date" value="${esc(sv.to)}" data-in="sv" data-k="to"></label>
       </div>
-      <button class="btn btn-acc btn-wide" data-act="sv-photo" ${sv.busy ? 'disabled' : ''}>${sv.busy ? T('Читаю фото… до минуты', 'Czytam zdjęcie… do minuty') : `📷 ${T('Фото отчёта Uli Bonus', 'Zdjęcie raportu Uli Bonus')}`}</button>
-      <p class="hint">${T('Сфотографируй экран с таблицей целиком: слева панель с премией и OKRES PREMII, справа DIRECT. Трекер перепишет цифры в поля ниже — сверь их с экраном.', 'Zrób zdjęcie całego ekranu z tabelą: po lewej panel z premią i OKRES PREMII, po prawej DIRECT. Tracker przepisze liczby do pól poniżej — porównaj je z ekranem.')}</p>
+      <button class="btn btn-acc btn-wide" data-act="sv-photo" ${sv.busy ? 'disabled' : ''}>${sv.busy ? esc(sv.busy) : `📷 ${T('Фото отчёта Uli Bonus', 'Zdjęcie raportu Uli Bonus')}`}</button>
+      <p class="hint">${T('Сфотографируй таблицу ровно и близко, чтобы она заняла кадр: слева панель с премией и OKRES PREMII, справа DIRECT. Фото читается прямо на телефоне и никуда не отправляется. Цифры встанут в поля ниже — сверь их с экраном.', 'Zrób zdjęcie tabeli prosto i z bliska, żeby wypełniła kadr: po lewej panel z premią i OKRES PREMII, po prawej DIRECT. Zdjęcie jest czytane w telefonie i nigdzie nie wychodzi. Liczby trafią do pól poniżej — porównaj je z ekranem.')}</p>
       ${sv.err ? `<div class="oc-err" style="margin:10px 0 0">${esc(sv.err)}</div>` : ''}
-      ${sv.photo ? `<div class="oc-err sv-note warn" style="margin:10px 0 0">${T(`С фото взято: ${sv.photo.n} ${P(sv.photo.n, 'станция|станции|станций', 'stanowisko|stanowiska|stanowisk')}. Сверь числа с экраном, прежде чем дописывать.`, `Ze zdjęcia: ${sv.photo.n} ${P(sv.photo.n, 'stanowisko|stanowiska|stanowisk', 'stanowisko|stanowiska|stanowisk')}. Porównaj liczby z ekranem, zanim dopiszesz.`)}${sv.photo.skip.length ? `<span class="sv-why">${T('Таких станций в трекере нет', 'Takich stanowisk nie ma w trackerze')}: ${esc(sv.photo.skip.join(', '))}</span>` : ''}${sv.photo.note ? `<span class="sv-why">${esc(sv.photo.note)}</span>` : ''}</div>` : ''}
+      ${sv.photo ? `<div class="oc-err sv-note warn" style="margin:10px 0 0">${T(`С фото: ${sv.photo.n} ${P(sv.photo.n, 'станция|станции|станций', 'stanowisko|stanowiska|stanowisk')}. Сверь числа с экраном, прежде чем дописывать.`, `Ze zdjęcia: ${sv.photo.n} ${P(sv.photo.n, 'stanowisko|stanowiska|stanowisk', 'stanowisko|stanowiska|stanowisk')}. Porównaj liczby z ekranem, zanim dopiszesz.`)}
+        ${sv.photo.ok.length ? `<span class="sv-why">✓ ${T('сошлись по столбцам таблицы', 'zgadzają się z kolumnami tabeli')}: ${esc(sv.photo.ok.join(', '))}</span>` : ''}
+        ${sv.photo.check.length ? `<span class="sv-why">⚠ ${T('проверь глазами', 'sprawdź wzrokiem')}: ${esc(sv.photo.check.join(', '))}</span>` : ''}
+        ${sv.photo.skip.length ? `<span class="sv-why">${T('Таких станций в трекере нет', 'Takich stanowisk nie ma w trackerze')}: ${esc(sv.photo.skip.join(', '))}</span>` : ''}
+        ${sv.photo.period ? '' : `<span class="sv-why">${T('Период (OD/DO) не прочитался — проверь даты выше.', 'Okres (OD/DO) nie odczytał się — sprawdź daty wyżej.')}</span>`}</div>` : ''}
       <button class="sv-more" data-act="sv-paste-tg">${sv.paste ? T('Скрыть вставку текстом', 'Ukryj wklejanie tekstu') : T('Нет фото? Вставь строки текстом из Google Таблиц', 'Brak zdjęcia? Wklej wiersze tekstem z Arkuszy Google')}</button>
       ${sv.paste ? `<textarea class="bx-in sv-paste" rows="3" data-in="sv-paste" placeholder="${esc(T('Выдели в Google Таблицах от «DIRECT» до «Premia», скопируй и вставь сюда', 'Zaznacz w Arkuszach Google od «DIRECT» do «Premia», skopiuj i wklej tutaj'))}"></textarea>` : ''}
     </div>
@@ -1673,47 +1677,85 @@ function svPaste(el, e) {
   haptic.ok(); renderStats();
   toast(`${T('Взял из таблицы', 'Wzięte z tabeli')}: ${n} ${P(n, 'станция|станции|станций', 'stanowisko|stanowiska|stanowisk')}${r.from && r.to ? `, ${fmtD(r.from).slice(0, 5)}–${fmtD(r.to).slice(0, 5)}` : ''}`);
 }
-// Фото отчёта: сжимаем на телефоне до 1568 px по длинной стороне (больше
-// модель всё равно не разглядит), JPEG, и шлём в Edge Function. Там Claude
-// переписывает таблицу в строки; фото нигде не сохраняется.
-async function svShrink(file) {
+// Фото отчёта распознаём прямо на телефоне: Tesseract (WASM) лежит в
+// assets/vendor/tesseract, грузится при первом фото (~7 МБ, дальше из кэша).
+// Фото никуда не уходит. Два прохода — серое и бинаризованное изображение
+// (там видны подписи на цветных и тёмных ячейках), слова сливаются, строки
+// таблицы собирает C.ocrSheet и сверяет по связям столбцов.
+const OCR_DIR = 'assets/vendor/tesseract/';
+let ocrLib = null;
+function ocrLoad() {
+  if (window.Tesseract) return Promise.resolve(window.Tesseract);
+  if (!ocrLib) ocrLib = new Promise((res, rej) => {
+    const el = document.createElement('script'); el.src = `${OCR_DIR}tesseract.min.js?v=${APP_VERSION}`;
+    el.onload = () => window.Tesseract ? res(window.Tesseract) : rej(new Error('ocr-load'));
+    el.onerror = () => { ocrLib = null; rej(new Error('ocr-load')); };
+    document.head.appendChild(el);
+  });
+  return ocrLib;
+}
+// SIMD быстрее в 2–3 раза; старые телефоны без него получают обычное ядро.
+const wasmSimd = () => { try { return WebAssembly.validate(new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0, 1, 5, 1, 96, 0, 1, 123, 3, 2, 1, 0, 10, 10, 1, 8, 0, 65, 0, 253, 15, 253, 98, 11])); } catch { return false; } };
+// Снимок → два холста: серый с растянутым контрастом и бинаризованный.
+// Длинная сторона ~3200 px: мелкий текст Tesseract читает плохо, крупнее — долго.
+async function ocrCanvases(file) {
   const bmp = await createImageBitmap(file);
-  const k = Math.min(1, 1568 / Math.max(bmp.width, bmp.height));
-  const c = document.createElement('canvas'); c.width = Math.round(bmp.width * k); c.height = Math.round(bmp.height * k);
-  c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height); if (bmp.close) bmp.close();
-  const blob = await new Promise(r => c.toBlob(r, 'image/jpeg', 0.88));
-  if (!blob) throw new Error('shrink');
-  return new Promise((res, rej) => { const fr = new FileReader(); fr.onload = () => res(String(fr.result).split(',')[1] || ''); fr.onerror = () => rej(new Error('shrink')); fr.readAsDataURL(blob); });
+  const k = 3200 / Math.max(bmp.width, bmp.height), w = Math.round(bmp.width * k), h = Math.round(bmp.height * k);
+  const mk = () => { const c = document.createElement('canvas'); c.width = w; c.height = h; return c; };
+  const a = mk(), ctx = a.getContext('2d', { willReadFrequently: true });
+  ctx.imageSmoothingQuality = 'high'; ctx.drawImage(bmp, 0, 0, w, h); if (bmp.close) bmp.close();
+  const img = ctx.getImageData(0, 0, w, h), d = img.data, g = new Uint8ClampedArray(w * h), hist = new Uint32Array(256);
+  for (let i = 0; i < g.length; i++) { const v = (d[i * 4] * 299 + d[i * 4 + 1] * 587 + d[i * 4 + 2] * 114) / 1000; g[i] = v; hist[g[i]]++; }
+  let lo = 0, hi = 255, acc = 0; const cut = g.length * 0.01;
+  while (lo < 254 && (acc += hist[lo]) < cut) lo++; acc = 0;
+  while (hi > lo + 1 && (acc += hist[hi]) < cut) hi--;
+  for (let i = 0; i < g.length; i++) g[i] = (g[i] - lo) * 255 / (hi - lo);
+  const put = (c, px) => { const o = c.getContext('2d').createImageData(w, h); for (let i = 0; i < px.length; i++) { const j = i * 4; o.data[j] = o.data[j + 1] = o.data[j + 2] = px[i]; o.data[j + 3] = 255; } c.getContext('2d').putImageData(o, 0, 0); return c; };
+  return [put(a, g), put(mk(), C.ocrBinarize(g, w, h))];
+}
+async function ocrRead(file, step) {
+  const T_ = await ocrLoad();
+  step(T('Готовлю фото…', 'Przygotowuję zdjęcie…'));
+  const [gray, bin] = await ocrCanvases(file);
+  let pass = 1;
+  const worker = await T_.createWorker('eng', 1, {
+    workerPath: `${OCR_DIR}worker.min.js?v=${APP_VERSION}`, corePath: OCR_DIR + (wasmSimd() ? 'tesseract-core-simd-lstm.wasm.js' : 'tesseract-core-lstm.wasm.js'),
+    langPath: OCR_DIR.replace(/\/$/, ''), gzip: true, workerBlobURL: false,
+    logger: m => { if (m.status === 'recognizing text') step(`${T('Читаю фото', 'Czytam zdjęcie')} ${pass}/2 · ${Math.round(m.progress * 100)}%`); else if (/load/.test(m.status)) step(T('Загружаю распознавание — один раз, ~7 МБ…', 'Ładuję rozpoznawanie — raz, ~7 MB…')); },
+  });
+  try {
+    await worker.setParameters({ tessedit_pageseg_mode: '11', preserve_interword_spaces: '1', user_defined_dpi: '300' });
+    const words = r => { const out = []; for (const b of r.data.blocks || []) for (const p of b.paragraphs) for (const l of p.lines) for (const w of l.words) out.push({ t: w.text, c: w.confidence, ...w.bbox }); return out; };
+    const r1 = await worker.recognize(gray, { rotateAuto: true }, { blocks: true });
+    pass = 2;
+    const r2 = await worker.recognize(bin, { rotateRadians: r1.data.rotateRadians || 0 }, { blocks: true });
+    return C.ocrSheet(C.ocrMerge(words(r1), words(r2)));
+  } finally { worker.terminate(); }
 }
 async function svPhoto(file) {
-  sv.err = ''; sv.photo = null;
-  if (!IN_TG) { sv.err = T('Фото читает сервер трекера — открой трекер кнопкой в боте.', 'Zdjęcie czyta serwer trackera — otwórz tracker przyciskiem w bocie.'); return renderStats(); }
-  sv.busy = true; renderStats();
+  sv.err = ''; sv.photo = null; sv.busy = T('Загружаю распознавание…', 'Ładuję rozpoznawanie…'); renderStats();
+  const step = t => { sv.busy = t; const b = document.querySelector('[data-act="sv-photo"]'); if (b) b.textContent = t; };
   try {
-    const image = await svShrink(file);
-    const j = await api('stats_photo', { image, media: 'image/jpeg' }, 120000);
-    if (!j.readable || !j.rows.length) { sv.err = j.note || T('Не разобрал таблицу на фото. Сними ближе и ровнее, без бликов.', 'Nie odczytałem tabeli na zdjęciu. Zrób zdjęcie bliżej i prosto, bez odblasków.'); haptic.err(); return; }
-    const byName = Object.fromEntries(C.SHEET_ST.map(([st, n]) => [n.toUpperCase(), st])), skip = [];
+    const r = await ocrRead(file, step);
+    const sts = Object.keys(r.rows);
+    if (!sts.length) { sv.err = T('Не разобрал таблицу. Сними ближе и ровнее, чтобы таблица заняла весь кадр, без бликов.', 'Nie odczytałem tabeli. Zrób zdjęcie bliżej i prosto, żeby tabela wypełniła kadr, bez odblasków.'); haptic.err(); return; }
     sv.rows = {};
-    for (const r of j.rows) {
-      const st = byName[String(r.name).toUpperCase()];
-      if (!st) { if (C.parseNum(r.sztuki)) skip.push(r.name); continue; }
-      sv.rows[st] = { p: String(r.sztuki).replace(/\s/g, ''), h: r.czas, b: r.premia };
-    }
-    const d = k => C.sheetDate(j[k]);
-    if (d('od')) sv.from = d('od');
-    if (d('do')) sv.to = d('do');
-    sv.inc = j.suma_incydentow || ''; sv.ind = j.premia_indirect || ''; sv.sum = j.suma_premii || '';
+    for (const [st, x] of Object.entries(r.rows)) sv.rows[st] = { p: String(x.peaks), h: hms(x.hours), b: x.bonus === null ? '' : money(x.bonus).replace(/\s/g, '') };
+    if (r.from) sv.from = r.from;
+    if (r.to) sv.to = r.to;
+    if (r.incidents !== null) sv.inc = String(r.incidents);
+    if (r.indirect !== null) sv.ind = money(r.indirect).replace(/\s/g, '');
+    if (r.total !== null) sv.sum = money(r.total).replace(/\s/g, '');
     if (C.SHEET_ST.slice(SV_MAIN).some(([st]) => sv.rows[st])) sv.more = true;
-    sv.photo = { n: Object.keys(sv.rows).length, skip, note: j.note || '' };
+    const name = st => C.SHEET_ST.find(x => x[0] === st)[1];
+    sv.photo = { n: sts.length, ok: sts.filter(st => r.rows[st].ok).map(name),
+      check: sts.filter(st => !r.rows[st].ok).map(st => r.rows[st].why === 'norm' ? `${name(st)} (${T('норма в таблице', 'norma w tabeli')} ${r.rows[st].normSheet})` : name(st)),
+      skip: r.skipped, period: !!(r.from && r.to) };
     haptic.ok();
   } catch (e) {
-    haptic.err();
-    sv.err = e.message === 'limit' ? T('Не больше 10 фото в сутки', 'Najwyżej 10 zdjęć na dobę')
-      : e.message === 'photo_off' ? T('Распознавание фото ещё не включено на сервере. Пока впиши числа руками или вставь текстом.', 'Rozpoznawanie zdjęć nie jest jeszcze włączone na serwerze. Na razie wpisz liczby ręcznie albo wklej tekst.')
-      : e.message === 'shrink' ? T('Не получилось открыть фото. Попробуй другой снимок.', 'Nie udało się otworzyć zdjęcia. Spróbuj innego.')
-      : e.name === 'AbortError' ? T('Сервер долго думал. Попробуй ещё раз.', 'Serwer myślał za długo. Spróbuj ponownie.')
-      : T('Не получилось прочитать фото. Попробуй ещё раз или впиши числа руками.', 'Nie udało się odczytać zdjęcia. Spróbuj ponownie albo wpisz liczby ręcznie.');
+    console.error('ocr', e); haptic.err();
+    sv.err = e && e.message === 'ocr-load' ? T('Не загрузилось распознавание — проверь интернет и попробуй ещё раз.', 'Nie załadowało się rozpoznawanie — sprawdź internet i spróbuj ponownie.')
+      : T('Не получилось прочитать фото. Попробуй другой снимок или впиши числа руками.', 'Nie udało się odczytać zdjęcia. Spróbuj innego zdjęcia albo wpisz liczby ręcznie.');
   } finally { sv.busy = false; renderStats(); const fi = $('sv-file'); if (fi) fi.value = ''; }
 }
 

@@ -11,9 +11,7 @@
 --    paydays, indirect, peaks    — только Edge Function (даты зарплаты, Indirect,
 --                                  записи пиков; пики читает бот для админа).
 --    feedback                    — только Edge Function (скринька: идеи и жалобы);
---    admins                      — бот (кто админ), читает Edge Function;
---    photo_checks                — только Edge Function (сколько фото отчётов
---                                  распознано: лимит в сутки; ни фото, ни цифр).
+--    admins                      — бот (кто админ), читает Edge Function.
 --  Анон-ключ (он публичный, лежит в Mini App) может только читать
 --  рейтинг, и то без Telegram ID.
 -- ═══════════════════════════════════════════════════════════════════
@@ -215,17 +213,6 @@ create table if not exists public.admins (
 );
 alter table public.admins enable row level security;
 
--- 12. ФОТО ОТЧЁТОВ Uli Bonus: только счётчик распознаваний ──────────
---  Фото и цифры не хранятся: здесь лишь кто и когда — для лимита в сутки.
-create table if not exists public.photo_checks (
-  id         bigserial   primary key,
-  uid        text        not null,
-  ok         boolean     not null default false,
-  created_at timestamptz not null default now()
-);
-create index if not exists photo_checks_uid_at on public.photo_checks (uid, created_at desc);
-alter table public.photo_checks enable row level security;
-
 -- 6b. Смена в рейтинге для тех, кто уже выбрал её в боте или приложении
 update public.leaderboard l set team = b.team, grp = b.grp
 from public.bot_users b
@@ -248,5 +235,5 @@ select c.relname as table_name, c.relrowsecurity as rls_on,
        (select count(*) from pg_policies p where p.schemaname = 'public' and p.tablename = c.relname) as policies
 from pg_class c join pg_namespace n on n.oid = c.relnamespace
 where n.nspname = 'public'
-  and c.relname in ('leaderboard', 'consents', 'bot_users', 'shifts', 'notify_log', 'ics_tokens', 'paydays', 'indirect', 'peaks', 'feedback', 'admins', 'photo_checks')
+  and c.relname in ('leaderboard', 'consents', 'bot_users', 'shifts', 'notify_log', 'ics_tokens', 'paydays', 'indirect', 'peaks', 'feedback', 'admins')
 order by c.relname;

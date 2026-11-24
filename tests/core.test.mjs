@@ -327,5 +327,49 @@ t('раскладка итогов таблицы по сменам: суммы 
   assert.deepEqual(C.sheetSpread(items, []), []);
 });
 
+// OCR: слова с рамками, как их отдаёт Tesseract. Числа выдуманные. Строки
+// с наклоном, «3 000» разбито на два слова, у одной строки нет названия.
+t('OCR: строки таблицы по словам с рамками, станция узнаётся и без названия', () => {
+  const words = [];
+  // «a|b» — два слова через узкий пробел (тысячи), остальное — отдельные ячейки
+  const row = (y, cells, tilt = 0.02) => { let x = 100; for (const c of cells) { let cx = x; for (const part of c ? c.split('|') : []) { words.push({ t: part, c: 90, x0: cx, x1: cx + part.length * 9, y0: y + cx * tilt, y1: y + 16 + cx * tilt }); cx += part.length * 9 + 5; } x += c && c.length > 6 ? 110 : 80; } };
+  row(100, ['Premia', 'sztuki', '338,56', 'zł', 'AT', '120', '3|000', '-', '15:50:00', '-', '40,0%', '0:10:00', '16:00:00', '187,5', '156%', '1920', '1080', '0,220', 'zł', '237,60', 'zł']);
+  row(140, ['Premia', 'indirect', '10,00', 'zł', '', '45', '700', '-', '11:45:00', '-', '30,0%', '0:15:00', '12:00:00', '58,3', '130%', '540', '160', '0,631', 'zł', '100,96', 'zł']);
+  row(180, ['Suma', 'Incydentów', '1', '', 'INV', 'PLC', '315', '-', '-', '-', '-', '-', '-', '-']);
+  row(220, ['Mnożnik', 'frekwencji', '0,80']);
+  row(260, ['OD', '6:00', '01.11.26']);
+  row(300, ['DO', '6:00', '08.11.26']);
+  const s = C.ocrSheet(words);
+  assert.deepEqual(Object.keys(s.rows).sort(), ['os', 'pa']);
+  assert.equal(s.rows.pa.peaks, 3000); assert.equal(s.rows.pa.hours, 16); assert.equal(s.rows.pa.bonus, 237.6); assert.equal(s.rows.pa.ok, true);
+  assert.equal(s.rows.os.peaks, 700); assert.equal(s.rows.os.hours, 12); assert.equal(s.rows.os.ok, true);   // название не прочиталось
+  assert.equal(s.from, '2026-11-01'); assert.equal(s.to, '2026-11-08');
+  assert.equal(s.incidents, 1); assert.equal(s.mult, 0.8); assert.equal(s.indirect, 10); assert.equal(s.sztuki, 338.56);
+});
+
+t('OCR: норма в таблице не по регламенту — строка помечена, мусор не берём', () => {
+  const words = [], put = (y, cells) => cells.forEach((c, i) => words.push({ t: c, x0: 100 + i * 90, x1: 150 + i * 90, y0: y, y1: y + 16 }));
+  // 54 × 4:30 = 243 по регламенту, а в таблице норма 250 (250 + 50 = 300)
+  put(100, ['SIO', '54', '300', '4:20:00', '0:10:00', '4:30:00', '66,7', '250', '50', '0,310', 'zł', '15,50', 'zł']);
+  put(140, ['12', '0:02:00', '99999']);                        // темп неправдоподобный — не станция
+  put(180, ['OD', '6:00', '31.13.26']);                         // 13-й месяц — не дата
+  const s = C.ocrSheet(words);
+  assert.deepEqual(Object.keys(s.rows), ['sio']);
+  assert.equal(s.rows.sio.peaks, 300); assert.equal(s.rows.sio.hours, 4.5); assert.equal(s.rows.sio.bonus, 15.5);
+  assert.equal(s.rows.sio.ok, false); assert.equal(s.rows.sio.why, 'norm'); assert.equal(s.rows.sio.normSheet, 250);
+  assert.equal(s.from, '');
+});
+
+t('OCR: бинаризация делает текст на цветных и тёмных ячейках чёрным, фон белым', () => {
+  const w = 60, h = 20, px = new Uint8ClampedArray(w * h);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) px[y * w + x] = x < 30 ? 150 : 50;   // зелёная и тёмная ячейки
+  px[10 * w + 10] = 20; px[10 * w + 45] = 240;                                                // тёмная точка на зелёном, белая на тёмном
+  const b = C.ocrBinarize(px, w, h, 4, 28);
+  assert.equal(b[10 * w + 10], 0); assert.equal(b[10 * w + 45], 0);
+  assert.equal(b[3 * w + 5], 255); assert.equal(b[3 * w + 50], 255);
+  const m = C.ocrMerge([{ t: '6', c: 40, x0: 0, x1: 10, y0: 0, y1: 10 }, { t: '837', c: 50, x0: 14, x1: 40, y0: 0, y1: 10 }], [{ t: '6837', c: 90, x0: 0, x1: 40, y0: 0, y1: 10 }]);
+  assert.deepEqual(m.map(x => x.t), ['6837']);
+});
+
 function r(x) { return Math.round(x * 100) / 100; }
 console.log(`\n${n} проверок пройдено`);

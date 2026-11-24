@@ -601,9 +601,183 @@
     return out.sort((a, b) => (a.day < b.day ? -1 : a.day > b.day ? 1 : 0));
   }
 
+  // ── OCR фото отчёта: слова с рамками → строки таблицы ──────────────
+  // Распознаёт Tesseract на телефоне; здесь только разбор, без картинок.
+  // Строки собираем «цепочкой» слева направо (фото бывает с наклоном),
+  // станцию узнаём по названию И норме (CON PIC 225 ≠ CON PLC 180), а
+  // числа проверяем связями столбцов самой таблицы:
+  //   Sztuki − Norma szt. = Ponad normę,  Norma szt. = round(Normy × Czas+dolicz.).
+  const SHEET_OTHER = [['INV PLC', 315], ['HR PIC L', 120], ['HR PIC H', 30], ['REC PO', 405], ['PW PO', 700], ['REC PAL', 700], ['DIR REC INV', 250]];
+  const OCR_NAMES = [...SHEET_ST.map(([k, n]) => [n, ST[k].norm, k]), ...SHEET_OTHER.map(([n, norm]) => [n, norm, ''])];
+  const ocrKey = s => String(s).replace(/[0]/g, 'O').replace(/[1|l!]/g, 'I').replace(/5/g, 'S').replace(/8/g, 'B')
+    .toUpperCase().replace(/[^A-Z/]/g, '');
+  const ocrDigits = s => /\d/.test(s) ? s.replace(/[Oo]/g, '0').replace(/[Il|]/g, '1') : s;
+  function ocrTime(s) {
+    const t = ocrDigits(s).replace(/[;.,]/g, ':');
+    if (/^\d{1,3}:\d{2}:\d{2}$/.test(t)) return parseDur(t);
+    const m = t.match(/^(\d{1,3})(\d{2})(\d{2})$/);                // двоеточия пропали: 334025 → 33:40:25
+    return m && +m[2] < 60 && +m[3] < 60 ? +m[1] + +m[2] / 60 + +m[3] / 3600 : null;
+  }
+  // Белые подписи на тёмных ячейках (станции, шапка, OD/DO) Tesseract в
+  // обычном снимке не видит, поэтому распознаём дважды — как есть и в
+  // негативе — и сливаем слова: где рамки перекрываются, берём более уверенное.
+  function ocrMerge(a, b) {
+    const ov = (p, q) => { const ix = Math.min(p.x1, q.x1) - Math.max(p.x0, q.x0), iy = Math.min(p.y1, q.y1) - Math.max(p.y0, q.y0);
+      return ix > 0 && iy > 0 ? (ix * iy) / Math.min((p.x1 - p.x0) * (p.y1 - p.y0), (q.x1 - q.x0) * (q.y1 - q.y0)) : 0; };
+    let out = a.filter(w => String(w.t).trim());
+    for (const w of b) {
+      if (!String(w.t).trim()) continue;
+      const hit = out.filter(x => ov(x, w) > 0.4);
+      if (!hit.length) out.push(w);
+      else if ((+w.c || 0) > Math.max(...hit.map(x => +x.c || 0))) { out = out.filter(x => !hit.includes(x)); out.push(w); }
+    }
+    return out;
+  }
+  // Бинаризация для Tesseract (вход — серое 0–255, длина w×h). Ячейки отчёта
+  // цветные и тёмные: и тёмный текст на зелёном, и белый на тёмно-сером
+  // должен стать чёрным на белом. Пиксель — чернила, если он заметно темнее
+  // ИЛИ светлее среднего по окну вокруг (интегральное изображение). Ровный
+  // фон любого цвета уходит в белое.
+  function ocrBinarize(px, w, h, win = Math.max(6, Math.round(Math.max(w, h) / 120)), delta = 28) {
+    const W = w + 1, I = new Float64Array(W * (h + 1));
+    for (let y = 0; y < h; y++) { let row = 0; for (let x = 0; x < w; x++) { row += px[y * w + x]; I[(y + 1) * W + x + 1] = I[y * W + x + 1] + row; } }
+    const out = new Uint8ClampedArray(w * h);
+    for (let y = 0; y < h; y++) {
+      const y0 = Math.max(0, y - win), y1 = Math.min(h, y + win + 1);
+      for (let x = 0; x < w; x++) {
+        const x0 = Math.max(0, x - win), x1 = Math.min(w, x + win + 1);
+        const m = (I[y1 * W + x1] - I[y0 * W + x1] - I[y1 * W + x0] + I[y0 * W + x0]) / ((y1 - y0) * (x1 - x0));
+        const v = px[y * w + x];
+        out[y * w + x] = v < m - delta || (m < 128 && v > m + delta) ? 0 : 255;
+      }
+    }
+    return out;
+  }
+  function ocrRows(words) {
+    const ws = words.map(w => ({ t: String(w.t || w.text || '').trim(), x0: +w.x0, x1: +w.x1, y0: +w.y0, y1: +w.y1 }))
+      .filter(w => w.t && w.x1 > w.x0 && w.y1 > w.y0).map(w => ({ ...w, cy: (w.y0 + w.y1) / 2, h: w.y1 - w.y0 }));
+    if (!ws.length) return [];
+    const hs = ws.map(w => w.h).sort((a, b) => a - b), hMed = hs[hs.length >> 1];
+    const rows = [];
+    for (const w of ws.sort((a, b) => a.x0 - b.x0)) {
+      let best = null, bd = hMed * 0.55;
+      for (const r of rows) { const last = r[r.length - 1], d = Math.abs(last.cy - w.cy); if (d < bd && last.x1 <= w.x0 + w.h) { bd = d; best = r; } }
+      if (best) best.push(w); else rows.push([w]);
+    }
+    // склейка: «6» «837» → «6837» (узкий пробел тысяч), «615,12» «zł» → «615,12 zł»
+    return rows.map(r => r.reduce((a, w) => {
+      const p = a[a.length - 1];
+      if (p && /^\d{1,3}$/.test(ocrDigits(p.t)) && /^\d{3}([.,]\d+)?(zł)?$/.test(ocrDigits(w.t)) && w.x0 - p.x1 < 0.8 * hMed) { p.t = ocrDigits(p.t) + ocrDigits(w.t); p.x1 = w.x1; return a; }
+      if (p && /^z[łl1t]$/i.test(w.t)) { p.t += ' zł'; p.x1 = w.x1; return a; }
+      a.push({ ...w }); return a;
+    }, [])).sort((a, b) => a[0].cy - b[0].cy);
+  }
+  // Разбор строки таблицы. Станцию узнаём по самой строке, даже если
+  // название не прочиталось: за каждое совпадение — баллы.
+  //   норма станции стоит прямо перед штуками          +3
+  //   Norma szt. = round(Normy × Czas+dolicz.) (±1)     +3
+  //   Sztuki − Norma szt. = Ponad normę                 +2
+  //   PLN za PPC = ставка станции при этом темпе        +2
+  //   премия = по регламенту или Ponad × PLN            +1
+  //   название станции в начале строки                  +3
+  function ocrTokens(row) {
+    return row.map((w, i) => {
+      const s = ocrDigits(String(w.t).replace(/\s*-?z[łl1t]$/i, ''));
+      const tm = /[:;.]|^\d{5,6}$/.test(s) && !/%$/.test(s) ? ocrTime(s) : null;
+      return { i, t: w.t, int: /^\d+$/.test(s) ? +s : null, dec: /^\d+,\d{1,3}$/.test(s) ? +s.replace(',', '.') : null,
+        dp: (s.match(/,(\d+)$/) || ['', ''])[1].length, tm };
+    });
+  }
+  function ocrSolve(toks, label) {
+    const ints = toks.filter(t => t.int !== null), times = toks.filter(t => t.tm !== null && t.tm > 0);
+    const pln = toks.filter(t => t.dec !== null && t.dp === 3), money = toks.filter(t => t.dec !== null && t.dp === 2);
+    let best = null;
+    for (const [st] of SHEET_ST) {
+      const norm = ST[st].norm;
+      for (const Sx of ints) {
+        if (!(Sx.int > 0) || Sx.int === norm && ints.some(x => x.i > Sx.i && x.int > 0)) continue;
+        for (const Hx of times.length ? times : [null]) {
+          if (!Hx || Hx.i < Sx.i) continue;
+          const S = Sx.int, H = Hx.tm;
+          if (H < 0.25 || H > 300 || S / H > ST[st].maxP * 1.6 || S / H < 3) continue;   // неправдоподобный темп
+          const c = calc(st, S, H), after = ints.filter(x => x.i > Hx.i);
+          let sc = 0, N = null, P = null;
+          if (label === st) sc += 3;
+          const pv = toks[Sx.i - 1]; if (pv && pv.int === norm) sc += 3;
+          const nFit = after.find(x => Math.abs(x.int - Math.round(norm * H)) <= 1); if (nFit) { sc += 3; N = nFit.int; }
+          for (const n of after) { const p = after.find(x => x.i > n.i && x.int === S - n.int); if (p && S > n.int) { sc += 2; N = N ?? n.int; P = p.int; break; } }
+          const rate = rateFor(st, Math.round(S / H)), plnHit = pln.find(x => Math.abs(x.dec - rate) < 0.0005);
+          if (rate > 0 && plnHit) sc += 2;
+          const exp = r2(c.bonus), bHit = money.find(x => x.i > Hx.i && (Math.abs(x.dec - exp) < 0.015 || P !== null && plnHit && Math.abs(x.dec - r2(P * plnHit.dec)) < 0.015));
+          if (bHit) sc += 1;
+          const fit = N !== null && Math.abs(N - Math.round(norm * H)) <= 1;
+          // часы: если норма сходится с более поздним временем — берём его (Czas+dolicz. правее Czas)
+          if (!best || sc > best.sc || sc === best.sc && Hx.i > best.hi) {
+            const lastMoney = money.filter(x => x.i > Hx.i).pop();
+            best = { sc, st, hi: Hx.i, peaks: S, hours: r4(H), bonus: bHit ? bHit.dec : lastMoney ? lastMoney.dec : null,
+              ok: fit && P !== null, normSheet: N, why: fit ? '' : N !== null ? 'norm' : 'sum' };
+          }
+        }
+      }
+    }
+    return best && best.sc >= 5 ? best : null;
+  }
+  const OCR_LBL = [
+    ['incidents', (k, i) => (k[i] + (k[i + 1] || '')).startsWith('SUMAINCYD')],
+    ['mult', (k, i) => k[i].startsWith('MNO') && (k[i + 1] || '').startsWith('FREK')],
+    ['indirect', (k, i) => (k[i] + (k[i + 1] || '')).startsWith('PREMIAINDIR')],
+    ['total', (k, i) => (k[i] + (k[i + 1] || '')).startsWith('SUMAPREMI')],
+    ['sztuki', (k, i) => (k[i] + (k[i + 1] || '')).startsWith('PREMIASZTUK')],
+  ];
+  const ocrDate = (t, strict) => { const m = ocrDigits(String(t)).match(strict ? /^(\d{2})[.,](\d{2})[.,](\d{2}|\d{4})$/ : /^(\d{2})[.,]?(\d{2})[.,]?(\d{2}|\d{4})$/);
+    if (!m || +m[1] < 1 || +m[1] > 31 || +m[2] < 1 || +m[2] > 12) return '';
+    const d = sheetDate(`${m[1]}.${m[2]}.${m[3]}`); return d >= '2024-01-01' && d < '2031-01-01' ? d : ''; };
+  function ocrSheet(words) {
+    const out = { rows: {}, from: '', to: '', incidents: null, mult: null, indirect: null, total: null, sztuki: null, skipped: [] };
+    const found = {}, dates = [];
+    for (const row of ocrRows(words)) {
+      const keys = row.map(w => ocrKey(w.t));
+      for (let i = 0; i < row.length; i++) {
+        // подписи левой панели: значение — первое подходящее число за подписью
+        const lb = OCR_LBL.find(([f, test]) => out[f] === null && test(keys, i));
+        if (lb) {
+          // формат по полю: инциденты — целое, множитель — 0,80 / 1,25, деньги — с копейками
+          const fmt = { incidents: /^(\d{1,2})$/, mult: /^([012][.,]\d{1,2})$/ }[lb[0]] || /^(\d{1,5},\d{2})\D{0,2}$/;
+          const v = row.slice(i + 1, i + 6).map(w => ocrDigits(String(w.t).replace(/\s*z[łl1t]$/i, '').replace(/\s/g, '')).match(fmt)).filter(Boolean).map(m => parseNum(m[1]))[0];
+          if (v !== undefined) out[lb[0]] = v;
+        }
+        const k = keys[i].replace(/^Q/, 'O');
+        if ((k === 'OD' || k === 'DO') && !out[k === 'OD' ? 'from' : 'to']) {
+          const d = row.slice(i + 1, i + 4).map(w => ocrDate(w.t)).find(Boolean);
+          if (d) out[k === 'OD' ? 'from' : 'to'] = d;
+        }
+        const d = ocrDate(row[i].t, true); if (d) dates.push(d);
+      }
+      // название станции (если прочиталось) — как подсказка
+      let label = '', skip = '';
+      for (let i = 0; i < row.length && !label && !skip; i++) for (let k = 3; k >= 1; k--) {
+        const key = keys.slice(i, i + k).join(''); if (i + k > row.length || key.length < 2) continue;
+        const nm = OCR_NAMES.find(([n]) => ocrKey(n) === key);
+        if (nm) { if (nm[2]) label = nm[2]; else skip = nm[0]; break; }
+      }
+      const toks = ocrTokens(row);
+      if (!toks.some(t => t.tm !== null)) continue;
+      const v = ocrSolve(toks, label);
+      if (!v) { if (skip && toks.some(t => t.int > 0 && t.tm === null)) out.skipped.push(skip); continue; }
+      if (!found[v.st] || found[v.st].sc < v.sc) found[v.st] = v;
+    }
+    for (const [st, v] of Object.entries(found)) out.rows[st] = { peaks: v.peaks, hours: v.hours, bonus: v.bonus, ok: v.ok, why: v.why, normSheet: v.normSheet };
+    const ds = [...new Set(dates)].sort();
+    if (!out.from && !out.to && ds.length === 2) { out.from = ds[0]; out.to = ds[1]; }
+    // период премии — до ~месяца; иначе дата прочитана неверно
+    if (out.from && out.to && (out.to <= out.from || (Date.parse(out.to) - Date.parse(out.from)) / 864e5 > 45)) { out.from = ''; out.to = ''; }
+    if (out.incidents === null && out.mult !== null) { const n = ATTENDANCE.indexOf(out.mult); out.incidents = n >= 0 ? n : out.mult === 0 ? 2 : null; }
+    return out;
+  }
+
   const Core = {
     ST, r2, rateFor, calc, monthAgg, monthBonus, monthSnapshot,
-    SHEET_ST, parseDur, parseNum, parseSheet, sheetSpread, sheetDate,
+    SHEET_ST, parseDur, parseNum, parseSheet, sheetSpread, sheetDate, ocrSheet, ocrRows, ocrMerge, ocrBinarize,
     slipCheck, isWorkday, payDeadline, payday, setLang,
     iso, monthKey, addDays, addMonths, hmMin, daysInMonth,
     SHIFT_CUT_H, shiftDayFrom, shiftToday, shiftYest, shiftBounds, startedShiftDay, minutesBetween, nightMinutes,
