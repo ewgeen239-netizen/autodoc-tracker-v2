@@ -344,7 +344,7 @@ def pay_text():
 
 
 # ── команды ──────────────────────────────────────────────────
-STATE = {}          # uid → ожидание ввода: ("calc", st) | ("bc", text) | ("nsend", team, grp, text)
+STATE = {}          # uid → ожидание ввода: ("calc", st) | ("bc", post) | ("bc_wait",) | ("msg", uid, post) | ("nsend", team, grp, text)
 # Состояние фонового потока оповещений — для /nstatus. Пауза живёт до перезапуска бота.
 NOTIFY = {"paused": False, "last_tick": None, "last_error": None, "sent": 0, "failed": 0, "started": None}
 
@@ -480,22 +480,53 @@ def cmd_stats(m):
     send(m.chat.id, f"👥 Всего: <b>{len(users)}</b>, активных: <b>{len(active)}</b>\n\nПо сменам:\n{lines}")
 
 
+# ── сообщение от админа: текст или фото с подписью ─────────────
+# post — {"text": ...} или {"photo": file_id, "caption": ...}. file_id фото,
+# присланного боту, годится для отправки любому человеку — заново не грузим.
+def post_of(m, text=None):
+    if getattr(m, "photo", None):
+        cap = (m.caption or "").strip() if text is None else text
+        return {"photo": m.photo[-1].file_id, "caption": cap}
+    return {"text": (m.text or "").strip() if text is None else text}
+
+
+def deliver(chat_id, post, kb=None):
+    if post.get("photo"):
+        return bot.send_photo(int(chat_id), post["photo"], caption=post.get("caption") or None, reply_markup=kb)
+    return bot.send_message(int(chat_id), post["text"], disable_web_page_preview=True, reply_markup=kb)
+
+
+def preview(chat_id, post, kb=None):
+    """Показать админу, как это увидят люди. False — Telegram не принял (HTML, длина подписи)."""
+    try:
+        send(chat_id, "Предпросмотр:")
+        deliver(chat_id, post, kb)
+        return True
+    except ApiTelegramException as e:
+        limit = " Подпись к фото — до 1024 знаков." if post.get("photo") else ""
+        send(chat_id, f"⚠️ Не принято Telegram: <code>{esc(e.description)}</code>.{limit}")
+        return False
+
+
 @bot.message_handler(commands=["broadcast"])
 def cmd_broadcast(m):
     if not admin_only(m):
         return
     text = m.text.partition(" ")[2].strip()
     if not text:
-        return send(m.chat.id, "Напиши: <code>/broadcast текст</code>. Можно HTML: &lt;b&gt;, &lt;i&gt;.")
-    try:
-        send(m.chat.id, "Предпросмотр:")
-        send(m.chat.id, text, broadcast_kb())
-    except ApiTelegramException as e:
-        return send(m.chat.id, f"⚠️ Текст не принят Telegram: <code>{esc(e.description)}</code>")
-    STATE[m.from_user.id] = ("bc", text)
+        STATE[m.from_user.id] = ("bc_wait",)
+        return send(m.chat.id, "📢 Пришли следующим сообщением текст или фото (можно с подписью) — "
+                               "покажу предпросмотр и спрошу, рассылать ли. Можно HTML: &lt;b&gt;, &lt;i&gt;.", back_kb())
+    confirm_bc(m.chat.id, m.from_user.id, {"text": text})
+
+
+def confirm_bc(chat_id, admin, post):
+    if not preview(chat_id, post, broadcast_kb()):
+        return
+    STATE[admin] = ("bc", post)
     kb = InlineKeyboardMarkup()
     kb.add(InlineKeyboardButton("📢 Разослать всем", callback_data="bc_go"), InlineKeyboardButton("Отмена", callback_data="menu"))
-    send(m.chat.id, "Разослать это всем активным?", kb)
+    send(chat_id, f"Разослать {'фото' if post.get('photo') else 'это'} всем активным?", kb)
 
 
 def broadcast_kb():
@@ -504,7 +535,7 @@ def broadcast_kb():
     return kb
 
 
-def run_broadcast(chat_id, text):
+def run_broadcast(chat_id, post):
     try:
         users = [u["uid"] for u in STORE.users(active="is.true")]
     except Exception:
@@ -513,7 +544,7 @@ def run_broadcast(chat_id, text):
     ok = bad = 0
     for uid in users:
         try:
-            bot.send_message(int(uid), text, disable_web_page_preview=True, reply_markup=broadcast_kb())
+            deliver(uid, post, broadcast_kb())
             ok += 1
         except ApiTelegramException as e:
             if e.error_code == 429:
@@ -903,19 +934,19 @@ def cmd_pfix(m):
 
 @bot.message_handler(commands=["msg"])
 def cmd_msg(m):
-    """/msg <id|имя> [текст] — личное сообщение человеку от бота, с предпросмотром."""
+    """/msg <id|имя> [текст] — личное сообщение человеку от бота, с предпросмотром. Без текста — бот ждёт текст или фото."""
     if not admin_only(m) or not need_store(m):
         return
     p = m.text.split(maxsplit=2)
     if len(p) < 2:
-        return send(m.chat.id, "Формат: <code>/msg 123456789 текст</code>. Без текста — бот спросит его следующим сообщением. "
+        return send(m.chat.id, "Формат: <code>/msg 123456789 текст</code>. Без текста — бот попросит текст или фото следующим сообщением. "
                                "Можно HTML: &lt;b&gt;, &lt;i&gt;. ID людей: /users")
     uid = resolve_uid(m.chat.id, p[1])
     if not uid:
         return
     if len(p) < 3 or not p[2].strip():
         return ask_msg(m.chat.id, m.from_user.id, uid)
-    confirm_msg(m.chat.id, m.from_user.id, uid, p[2].strip())
+    confirm_msg(m.chat.id, m.from_user.id, uid, {"text": p[2].strip()})
 
 
 def ask_msg(chat_id, admin, uid):
@@ -923,29 +954,26 @@ def ask_msg(chat_id, admin, uid):
     if not u:
         return send(chat_id, f"<code>{esc(uid)}</code> нет в базе — человек ещё не нажимал /start и не открывал трекер.")
     STATE[admin] = ("msg_wait", uid)
-    send(chat_id, f"✉️ Напиши текст для <b>{esc(u.get('name') or uid)}</b> <code>{uid}</code> следующим сообщением.",
+    send(chat_id, f"✉️ Пришли текст или фото (можно с подписью) для <b>{esc(u.get('name') or uid)}</b> <code>{uid}</code> следующим сообщением.",
          back_kb())
 
 
-def confirm_msg(chat_id, admin, uid, text):
+def confirm_msg(chat_id, admin, uid, post):
     u = get_user(uid)
     if not u:
         return send(chat_id, f"<code>{esc(uid)}</code> нет в базе — человек ещё не нажимал /start и не открывал трекер.")
-    try:
-        send(chat_id, "Предпросмотр:")
-        send(chat_id, text)
-    except ApiTelegramException as e:
-        return send(chat_id, f"⚠️ Текст не принят Telegram: <code>{esc(e.description)}</code>")
-    STATE[admin] = ("msg", uid, text)
+    if not preview(chat_id, post):
+        return
+    STATE[admin] = ("msg", uid, post)
     kb = InlineKeyboardMarkup()
     kb.add(InlineKeyboardButton("✉️ Отправить", callback_data="am_go"), InlineKeyboardButton("Отмена", callback_data="menu"))
     warn = "" if u.get("active") else "\n⚠️ Он блокировал бота — может не дойти."
     send(chat_id, f"Отправить это <b>{esc(u.get('name') or uid)}</b> <code>{uid}</code>?{warn}", kb)
 
 
-def run_msg(chat_id, uid, text):
+def run_msg(chat_id, uid, post):
     try:
-        bot.send_message(int(uid), text, disable_web_page_preview=True)
+        deliver(uid, post)
         send(chat_id, f"✅ Доставлено <code>{uid}</code>.")
     except ApiTelegramException as e:
         if gone(e):
@@ -972,12 +1000,13 @@ ADMIN_HELP = (
     "/users [имя|@ник] — кто в базе и их Telegram ID\n"
     "/peaks &lt;id|имя&gt; [ГГГГ-ММ] — куда человек записал пики, сколько и какой темп\n"
     "/pfix &lt;№&gt; &lt;станция|пики [часы]|del|back&gt; [тихо] — исправить запись из /peaks: рейтинг сразу, телефон — при открытии\n"
-    "/msg &lt;id|имя&gt; [текст] — личное сообщение от бота, с предпросмотром\n"
+    "/msg &lt;id|имя&gt; [текст] — личное сообщение от бота, с предпросмотром. Без текста — пришли текст или фото\n"
     "Перешли боту сообщение человека — бот пришлёт его ID (если тот не скрыл пересылку)\n\n"
     "<b>Скринька</b>\n"
     "/box — новые идеи и жалобы и кнопка во вкладку администратора: статус, реакция, ответ, удаление\n\n"
     "<b>Прочее</b>\n"
-    "/stats, /broadcast текст, /shift_add, /shift_del, /shift_who, /id"
+    "/broadcast [текст] — рассылка всем; без текста — пришли текст или фото с подписью\n"
+    "/stats, /shift_add, /shift_del, /shift_who, /id"
 )
 
 
@@ -1395,13 +1424,43 @@ def handle_cb(c, uid, d):
             threading.Thread(target=run_broadcast, args=(chat, st[1]), daemon=True).start()
 
 
+@bot.message_handler(content_types=["photo"])
+def on_photo(m):
+    """Фото от админа: после /broadcast или /msg без текста, или с подписью «/broadcast …», «/msg id …»."""
+    if not is_admin(m.from_user.id):
+        return
+    cap = (m.caption or "").strip()
+    st = STATE.get(m.from_user.id)
+    if cap.startswith("/broadcast"):
+        STATE.pop(m.from_user.id, None)
+        return confirm_bc(m.chat.id, m.from_user.id, post_of(m, cap.partition(" ")[2].strip()))
+    if cap.startswith("/msg"):
+        p = cap.split(maxsplit=2)
+        uid = resolve_uid(m.chat.id, p[1]) if len(p) > 1 else None
+        if uid:
+            STATE.pop(m.from_user.id, None)
+            confirm_msg(m.chat.id, m.from_user.id, uid, post_of(m, p[2].strip() if len(p) > 2 else ""))
+        elif len(p) < 2:
+            send(m.chat.id, "Подпись: <code>/msg 123456789 текст</code>")
+        return
+    if st and st[0] in ("bc_wait", "msg_wait"):
+        STATE.pop(m.from_user.id, None)
+        if st[0] == "bc_wait":
+            return confirm_bc(m.chat.id, m.from_user.id, post_of(m))
+        return confirm_msg(m.chat.id, m.from_user.id, st[1], post_of(m))
+    send(m.chat.id, "Разослать фото всем: /broadcast, потом пришли фото. Одному человеку: /msg &lt;id&gt;, потом фото.")
+
+
 @bot.message_handler(content_types=["text"])
 def on_text(m):
     st = STATE.get(m.from_user.id)
     if is_admin(m.from_user.id):
         if st and st[0] == "msg_wait" and not (m.text or "").startswith("/"):
             STATE.pop(m.from_user.id, None)
-            return confirm_msg(m.chat.id, m.from_user.id, st[1], m.text.strip())
+            return confirm_msg(m.chat.id, m.from_user.id, st[1], post_of(m))
+        if st and st[0] == "bc_wait" and not (m.text or "").startswith("/"):
+            STATE.pop(m.from_user.id, None)
+            return confirm_bc(m.chat.id, m.from_user.id, post_of(m))
         fwd = getattr(m, "forward_from", None) or getattr(getattr(m, "forward_origin", None), "sender_user", None)
         if fwd:
             return send(m.chat.id, f"🆔 {esc(fwd.first_name)} — <code>{fwd.id}</code>", person_kb(fwd.id))

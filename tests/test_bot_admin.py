@@ -13,6 +13,8 @@ import bot as B  # noqa: E402
 
 SENT = []
 B.bot.send_message = lambda chat, text, **kw: SENT.append((int(chat), text)) or NS(message_id=1)
+PHOTOS = []
+B.bot.send_photo = lambda chat, photo, caption=None, **kw: PHOTOS.append((int(chat), photo, caption)) or NS(message_id=2)
 
 M = "2026-11"
 USERS = [{"uid": "5550001", "name": "Ola Test", "username": "ola", "active": True, "team": "dark", "grp": "A", "started_at": "2026-10-01"},
@@ -105,14 +107,48 @@ ok("/pfix — снять, вернуть как было, неверный но�
 
 # /msg: предпросмотр → подтверждение → доставка
 out = cmd(B.cmd_msg, "/msg 5550001 Привет, проверь пики")
-assert B.STATE[42] == ("msg", "5550001", "Привет, проверь пики")
-SENT.clear(); B.run_msg(42, "5550001", "Привет, проверь пики")
+assert B.STATE[42] == ("msg", "5550001", {"text": "Привет, проверь пики"})
+SENT.clear(); B.run_msg(42, "5550001", {"text": "Привет, проверь пики"})
 assert SENT[0] == (5550001, "Привет, проверь пики") and "Доставлено" in SENT[1][1]
 out = cmd(B.cmd_msg, "/msg ola")
-assert B.STATE[42] == ("msg_wait", "5550001") and "Напиши текст" in out
+assert B.STATE[42] == ("msg_wait", "5550001") and "текст или фото" in out
 out = cmd(B.cmd_msg, "/msg nikt")
 assert "Никого не нашёл" in out
 ok("/msg — по ID и по нику, с предпросмотром")
+
+# фото от админа: /msg без текста → фото с подписью → предпросмотр → доставка
+photo = lambda cap="": NS(photo=[NS(file_id="small"), NS(file_id="BIG")], caption=cap, text=None, chat=NS(id=42), from_user=admin)
+PHOTOS.clear(); SENT.clear()
+B.on_photo(photo("Новое обновление"))
+assert B.STATE[42] == ("msg", "5550001", {"photo": "BIG", "caption": "Новое обновление"}) and PHOTOS == [(42, "BIG", "Новое обновление")]
+PHOTOS.clear(); B.run_msg(42, "5550001", B.STATE[42][2])
+assert PHOTOS == [(5550001, "BIG", "Новое обновление")]
+# подпись «/msg ola текст» сразу
+B.STATE.pop(42, None); PHOTOS.clear()
+B.on_photo(photo("/msg ola Глянь"))
+assert B.STATE[42] == ("msg", "5550001", {"photo": "BIG", "caption": "Глянь"})
+ok("/msg — фото с подписью одному человеку")
+
+# /broadcast: без текста ждёт текст или фото; фото уходит всем активным
+B.STATE.pop(42, None)
+out = cmd(B.cmd_broadcast, "/broadcast")
+assert B.STATE[42] == ("bc_wait",) and "текст или фото" in out
+PHOTOS.clear(); SENT.clear()
+B.on_photo(photo("<b>Обновление</b>"))
+assert B.STATE[42] == ("bc", {"photo": "BIG", "caption": "<b>Обновление</b>"}) and PHOTOS[0] == (42, "BIG", "<b>Обновление</b>")
+PHOTOS.clear(); SENT.clear(); B.run_broadcast(42, B.STATE[42][1])
+assert [c for c, *_ in PHOTOS] == [5550001, 5550002] and "Доставлено: <b>2</b>" in SENT[-1][1]
+# подпись «/broadcast текст»; текст после /broadcast без аргумента
+B.STATE.pop(42, None); B.on_photo(photo("/broadcast Смотрите"))
+assert B.STATE[42] == ("bc", {"photo": "BIG", "caption": "Смотрите"})
+B.STATE[42] = ("bc_wait",); SENT.clear()
+B.on_text(NS(text="Привет всем", chat=NS(id=42), from_user=admin, forward_from=None, forward_origin=None, forward_sender_name=None))
+assert B.STATE[42] == ("bc", {"text": "Привет всем"})
+# фото не от админа — молчим
+B.STATE.pop(42, None); PHOTOS.clear(); SENT.clear()
+B.on_photo(NS(photo=[NS(file_id="X")], caption="/broadcast hi", chat=NS(id=7), from_user=NS(id=7)))
+assert not PHOTOS and not SENT and 7 not in B.STATE
+ok("/broadcast — текст или фото с подписью, всем активным")
 
 # /box: счётчики, новые записи, аноним без имени, кнопка во вкладку админа
 out = cmd(B.cmd_box, "/box")
