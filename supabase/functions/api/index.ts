@@ -33,10 +33,12 @@ const TOKENS = [...new Set([BOT_TOKEN, ...(Deno.env.get("BOT_TOKENS") ?? "").spl
 const PROJECT_URL = Deno.env.get("PROJECT_URL") ?? "";
 const SERVICE_KEY = Deno.env.get("SERVICE_ROLE_KEY") ?? "";
 const PUB_SALT = Deno.env.get("PUB_SALT") ?? SERVICE_KEY;          // соль для pub-id в рейтинге
-const ORIGINS = (Deno.env.get("ALLOWED_ORIGINS") ?? "*").split(",").map(s => s.trim()).filter(Boolean);
 const MAX_AGE_SEC = 24 * 60 * 60;
 const TEAMS = ["dark", "orange", "green"];
 const APP_URL = (Deno.env.get("APP_URL") ?? "https://ewgeen239-netizen.github.io/autodoc-tracker-v2/").replace(/\/?$/, "/");
+// CORS: по умолчанию — только сайт приложения (GitHub Pages). Другие — через
+// секрет ALLOWED_ORIGINS (через запятую), «*» — только если явно задать.
+const ORIGINS = (Deno.env.get("ALLOWED_ORIGINS") ?? new URL(APP_URL).origin).split(",").map(s => s.trim()).filter(Boolean);
 const ENV_ADMINS = (Deno.env.get("ADMIN_IDS") ?? "").split(",").map(s => s.trim()).filter(s => /^\d+$/.test(s));
 
 const enc = new TextEncoder();

@@ -249,4 +249,18 @@ await t('скринька: аноним скрыт от админа; не ад�
     assert.equal(h.admin, true);
   } finally { globalThis.fetch = real; }
 });
+await t('CORS: по умолчанию разрешён только сайт приложения', async () => {
+  const req = origin => handler(new Request('https://fn.test/api', { method: 'OPTIONS', headers: { origin } }));
+  assert.equal((await req('https://evil.example')).headers.get('Access-Control-Allow-Origin'), 'https://ewgeen239-netizen.github.io');
+  assert.equal((await req('https://ewgeen239-netizen.github.io')).headers.get('Access-Control-Allow-Origin'), 'https://ewgeen239-netizen.github.io');
+});
+await t('чужие записи и админка: обычный пользователь получает 403, свои записи — только свои', async () => {
+  for (const action of ['box_list', 'box_set', 'box_del']) {
+    const r = await post({ initData: initData({ id: 880 + action.length }), action, id: 1, status: 'done' });
+    assert.equal(r.status, 403, action);
+  }
+  calls.length = 0;
+  await post({ initData: initData({ id: 899 }), action: 'box_mine', uid: '42' });
+  assert.ok(calls.some(c => /feedback\?uid=eq\.899&/.test(c.url)) && !calls.some(c => /uid=eq\.42/.test(c.url)));
+});
 console.log(`\n${n} проверок пройдено`);

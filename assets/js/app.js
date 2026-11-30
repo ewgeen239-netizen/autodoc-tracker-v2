@@ -6,7 +6,7 @@
 'use strict';
 
 const C = window.Core, CFG = window.APP_CONFIG;
-const APP_VERSION = '20261130.0516';                                  // ставит tools/bump_version.py
+const APP_VERSION = '20261130.0526';                                  // ставит tools/bump_version.py
 // Скрипт Telegram создаёт WebApp и в обычном браузере — тогда это пустышка
 // версии 6.0. Работаем с ним только внутри Telegram, где есть подписанный initData.
 const TG_RAW = window.Telegram && window.Telegram.WebApp;
@@ -94,7 +94,7 @@ function defaults() {
       dark: 300, ekw: 22.95, deduct: 0 },
     wallet: { cur: null, draft: null, hist: [] },
     notify: { h2: true, h1: true, peaks: true, pay: true },
-    ui: { open: [] }, fest: true,
+    ui: { open: [] },
   };
 }
 
@@ -168,7 +168,6 @@ function sanitize(raw) {
   if (Number.isFinite(+w.lastBonus)) d.wallet.lastBonus = fin(w.lastBonus, 0, 1e6);
   const nt = raw.notify || {};
   d.notify = { h2: (nt.h2 ?? nt.h12) !== false, h1: nt.h1 !== false, peaks: nt.peaks !== false, pay: nt.pay !== false };
-  d.fest = raw.fest !== false;
   d.ui = { open: (Array.isArray(raw.ui?.open) ? raw.ui.open : []).filter(k => ACC_KEYS.includes(k)) };
   return d;
 }
@@ -622,30 +621,35 @@ function renderHeader() {
   else av.innerHTML = `<span>${esc(DB.emoji)}</span>`;
   $('shift-chip-t').textContent = `${teamMeta(DB.team).label} ${DB.group}`;
   document.body.dataset.team = DB.team;
+  renderFest();
 }
 
 // ═════════════════════ ПРАЗДНИКИ ═════════════════════
-// Оформление появляется само: крупные праздники — за месяц и неделю после,
-// мелкие — на 2–3 дня (окна — C.holidayNow). Выключается в профиле.
+// Оформление появляется само и у всех: крупные праздники — за месяц и неделю
+// после, мелкие — на 2–3 дня (окна — C.holidayNow). На всех вкладках: гирлянда
+// под шапкой и над меню, значок у заголовка, «снег»; на главной ещё плашка.
 const FEST = () => ({
-  xmas:        { ic: '🎄', fx: ['❄', '❅', '✦'], on: d => d > 0 ? T(`До Рождества ${d} ${P(d, 'день|дня|дней', 'dzień|dni|dni')}`, `Do Świąt ${d} ${P(d, 'dzień|dni|dni', 'dzień|dni|dni')}`) : d === 0 ? T('Сегодня Wigilia — тёплого вечера!', 'Dziś Wigilia — ciepłego wieczoru!') : T('С Рождеством! Wesołych Świąt', 'Wesołych Świąt!') },
-  newyear:     { ic: '🎆', fx: ['✦', '❄', '✧'], on: d => d > 0 ? T(`До Нового года ${d} ${P(d, 'день|дня|дней', 'dzień|dni|dni')}`, `Do Nowego Roku ${d} ${P(d, 'dzień|dni|dni', 'dzień|dni|dni')}`) : T('С Новым годом! Szczęśliwego Nowego Roku', 'Szczęśliwego Nowego Roku!') },
-  halloween:   { ic: '🎃', fx: ['🦇', '🍂', '✦'], on: d => d > 0 ? T(`До Хэллоуина ${d} ${P(d, 'день|дня|дней', 'dzień|dni|dni')}`, `Do Halloween ${d} ${P(d, 'dzień|dni|dni', 'dzień|dni|dni')}`) : T('Счастливого Хэллоуина!', 'Wesołego Halloween!') },
-  easter:      { ic: '🐣', fx: ['🌷', '✿', '✦'], on: d => d > 0 ? T(`До Пасхи ${d} ${P(d, 'день|дня|дней', 'dzień|dni|dni')}`, `Do Wielkanocy ${d} ${P(d, 'dzień|dni|dni', 'dzień|dni|dni')}`) : T('Wesołych Świąt Wielkanocnych!', 'Wesołych Świąt Wielkanocnych!') },
-  women:       { ic: '🌷', fx: ['🌷', '✿'], on: d => d > 0 ? T(`8 марта через ${d} ${P(d, 'день|дня|дней', 'dzień|dni|dni')}`, `Dzień Kobiet za ${d} ${P(d, 'dzień|dni|dni', 'dzień|dni|dni')}`) : T('С 8 марта! Dzień Kobiet', 'Wszystkiego najlepszego z okazji Dnia Kobiet!') },
-  valentine:   { ic: '❤️', fx: ['❤', '♡'], on: d => d > 0 ? T(`День святого Валентина через ${d} ${P(d, 'день|дня|дней', 'dzień|dni|dni')}`, `Walentynki za ${d} ${P(d, 'dzień|dni|dni', 'dzień|dni|dni')}`) : T('С Днём святого Валентина!', 'Szczęśliwych Walentynek!') },
-  fatthu:      { ic: '🍩', fx: ['✦'], on: d => d > 0 ? T(`Tłusty czwartek через ${d} ${P(d, 'день|дня|дней', 'dzień|dni|dni')} — пончики!`, `Tłusty czwartek za ${d} ${P(d, 'dzień|dni|dni', 'dzień|dni|dni')}!`) : T('Tłusty czwartek — время пончиков!', 'Tłusty czwartek — czas na pączki!') },
-  mother:      { ic: '💐', fx: ['✿'], on: d => d > 0 ? T(`Dzień Matki через ${d} ${P(d, 'день|дня|дней', 'dzień|dni|dni')}`, `Dzień Matki za ${d} ${P(d, 'dzień|dni|dni', 'dzień|dni|dni')}`) : T('Сегодня Dzień Matki — позвони маме', 'Dziś Dzień Matki — zadzwoń do mamy') },
-  child:       { ic: '🎈', fx: ['✦'], on: d => d > 0 ? T(`Dzień Dziecka через ${d} ${P(d, 'день|дня|дней', 'dzień|dni|dni')}`, `Dzień Dziecka za ${d} ${P(d, 'dzień|dni|dni', 'dzień|dni|dni')}`) : T('С Днём ребёнка!', 'Wesołego Dnia Dziecka!') },
-  boy:         { ic: '🧢', fx: ['✦'], on: d => d > 0 ? T(`Dzień Chłopaka через ${d} ${P(d, 'день|дня|дней', 'dzień|dni|dni')}`, `Dzień Chłopaka za ${d} ${P(d, 'dzień|dni|dni', 'dzień|dni|dni')}`) : T('С Dzień Chłopaka!', 'Wszystkiego najlepszego z okazji Dnia Chłopaka!') },
-  independence:{ ic: '🇵🇱', fx: ['✦'], on: d => d > 0 ? T(`11 ноября — Święto Niepodległości через ${d} ${P(d, 'день|дня|дней', 'dzień|dni|dni')}`, `Święto Niepodległości za ${d} ${P(d, 'dzień|dni|dni', 'dzień|dni|dni')}`) : T('Сегодня Święto Niepodległości', 'Dziś Narodowe Święto Niepodległości') },
-  andrzejki:   { ic: '🕯️', fx: ['✦', '✧'], on: d => d > 0 ? T(`Andrzejki через ${d} ${P(d, 'день|дня|дней', 'dzień|dni|dni')} — гадания на воске`, `Andrzejki za ${d} ${P(d, 'dzień|dni|dni', 'dzień|dni|dni')}`) : T('Andrzejki — вечер гаданий', 'Andrzejki — wieczór wróżb') },
+  xmas:        { ic: '🎄', c: ['#EF5B4C', '#1E9E5A', '#F2C230', '#2F6FE0'], fx: ['❄', '❅', '✦'], on: d => d > 0 ? T(`До Рождества ${d} ${P(d, 'день|дня|дней', 'dzień|dni|dni')}`, `Do Świąt ${d} ${P(d, 'dzień|dni|dni', 'dzień|dni|dni')}`) : d === 0 ? T('Сегодня Wigilia — тёплого вечера!', 'Dziś Wigilia — ciepłego wieczoru!') : T('С Рождеством! Wesołych Świąt', 'Wesołych Świąt!') },
+  newyear:     { ic: '🎆', c: ['#F2C230', '#B07CF2', '#2F6FE0', '#ECF0F3'], fx: ['✦', '❄', '✧'], on: d => d > 0 ? T(`До Нового года ${d} ${P(d, 'день|дня|дней', 'dzień|dni|dni')}`, `Do Nowego Roku ${d} ${P(d, 'dzień|dni|dni', 'dzień|dni|dni')}`) : T('С Новым годом! Szczęśliwego Nowego Roku', 'Szczęśliwego Nowego Roku!') },
+  halloween:   { ic: '🎃', c: ['#F27A1A', '#7A3FC9'], fx: ['🦇', '🍂', '✦'], on: d => d > 0 ? T(`До Хэллоуина ${d} ${P(d, 'день|дня|дней', 'dzień|dni|dni')}`, `Do Halloween ${d} ${P(d, 'dzień|dni|dni', 'dzień|dni|dni')}`) : T('Счастливого Хэллоуина!', 'Wesołego Halloween!') },
+  easter:      { ic: '🐣', c: ['#F2C230', '#9BD47A', '#F29BC9'], fx: ['🌷', '✿', '✦'], on: d => d > 0 ? T(`До Пасхи ${d} ${P(d, 'день|дня|дней', 'dzień|dni|dni')}`, `Do Wielkanocy ${d} ${P(d, 'dzień|dni|dni', 'dzień|dni|dni')}`) : T('Wesołych Świąt Wielkanocnych!', 'Wesołych Świąt Wielkanocnych!') },
+  women:       { ic: '🌷', c: ['#F29BC9', '#E85D75'], fx: ['🌷', '✿'], on: d => d > 0 ? T(`8 марта через ${d} ${P(d, 'день|дня|дней', 'dzień|dni|dni')}`, `Dzień Kobiet za ${d} ${P(d, 'dzień|dni|dni', 'dzień|dni|dni')}`) : T('С 8 марта! Dzień Kobiet', 'Wszystkiego najlepszego z okazji Dnia Kobiet!') },
+  valentine:   { ic: '❤️', c: ['#E85D75', '#F29BC9'], fx: ['❤', '♡'], on: d => d > 0 ? T(`День святого Валентина через ${d} ${P(d, 'день|дня|дней', 'dzień|dni|dni')}`, `Walentynki za ${d} ${P(d, 'dzień|dni|dni', 'dzień|dni|dni')}`) : T('С Днём святого Валентина!', 'Szczęśliwych Walentynek!') },
+  fatthu:      { ic: '🍩', c: ['#C98B5A', '#F29BC9'], fx: ['✦'], on: d => d > 0 ? T(`Tłusty czwartek через ${d} ${P(d, 'день|дня|дней', 'dzień|dni|dni')} — пончики!`, `Tłusty czwartek za ${d} ${P(d, 'dzień|dni|dni', 'dzień|dni|dni')}!`) : T('Tłusty czwartek — время пончиков!', 'Tłusty czwartek — czas na pączki!') },
+  mother:      { ic: '💐', c: ['#F29BC9', '#B07CF2'], fx: ['✿'], on: d => d > 0 ? T(`Dzień Matki через ${d} ${P(d, 'день|дня|дней', 'dzień|dni|dni')}`, `Dzień Matki za ${d} ${P(d, 'dzień|dni|dni', 'dzień|dni|dni')}`) : T('Сегодня Dzień Matki — позвони маме', 'Dziś Dzień Matki — zadzwoń do mamy') },
+  child:       { ic: '🎈', c: ['#4C8DF6', '#F2C230', '#E85D75'], fx: ['✦'], on: d => d > 0 ? T(`Dzień Dziecka через ${d} ${P(d, 'день|дня|дней', 'dzień|dni|dni')}`, `Dzień Dziecka za ${d} ${P(d, 'dzień|dni|dni', 'dzień|dni|dni')}`) : T('С Днём ребёнка!', 'Wesołego Dnia Dziecka!') },
+  boy:         { ic: '🧢', c: ['#4C8DF6', '#2EC4B6'], fx: ['✦'], on: d => d > 0 ? T(`Dzień Chłopaka через ${d} ${P(d, 'день|дня|дней', 'dzień|dni|dni')}`, `Dzień Chłopaka za ${d} ${P(d, 'dzień|dni|dni', 'dzień|dni|dni')}`) : T('С Dzień Chłopaka!', 'Wszystkiego najlepszego z okazji Dnia Chłopaka!') },
+  independence:{ ic: '🇵🇱', c: ['#ECF0F3', '#DC143C'], fx: ['✦'], on: d => d > 0 ? T(`11 ноября — Święto Niepodległości через ${d} ${P(d, 'день|дня|дней', 'dzień|dni|dni')}`, `Święto Niepodległości za ${d} ${P(d, 'dzień|dni|dni', 'dzień|dni|dni')}`) : T('Сегодня Święto Niepodległości', 'Dziś Narodowe Święto Niepodległości') },
+  andrzejki:   { ic: '🕯️', c: ['#B07CF2', '#F2C230'], fx: ['✦', '✧'], on: d => d > 0 ? T(`Andrzejki через ${d} ${P(d, 'день|дня|дней', 'dzień|dni|dni')} — гадания на воске`, `Andrzejki za ${d} ${P(d, 'dzień|dni|dni', 'dzień|dni|dni')}`) : T('Andrzejki — вечер гаданий', 'Andrzejki — wieczór wróżb') },
 });
 function renderFest() {
-  const h = DB.fest ? C.holidayNow() : null, f = h && FEST()[h.id], bar = $('fest-bar'), fx = $('fest-fx'), plate = $('home-plate');
-  document.body.dataset.fest = f ? h.id : '';
+  const h = C.holidayNow(), f = h && FEST()[h.id], bar = $('fest-bar'), fx = $('fest-fx'), plate = $('home-plate'), b = document.body;
+  b.dataset.fest = f ? h.id : '';
+  // цвета гирлянды и значок у заголовков — через CSS-переменные, на всех вкладках
+  if (f) { const c = f.c, stops = c.map((x, i) => `${x} ${i * 100 / c.length}% ${(i + 1) * 100 / c.length}%`).join(','); b.style.setProperty('--fest-ic', `"${f.ic}"`); b.style.setProperty('--fest-line', `linear-gradient(90deg,${stops})`); }
+  else { b.style.removeProperty('--fest-ic'); b.style.removeProperty('--fest-line'); }
   if (plate) plate.dataset.festIc = f ? f.ic : '';
-  if (bar) { bar.hidden = !f; bar.innerHTML = f ? `<span class="fest-ic" aria-hidden="true">${f.ic}</span><b>${esc(f.on(h.left))}</b><button class="fest-x" data-act="fest-off" aria-label="${T('Выключить праздничное оформление', 'Wyłącz świąteczny wygląd')}">×</button>` : ''; }
+  if (bar) { bar.hidden = !f; bar.innerHTML = f ? `<span class="fest-ic" aria-hidden="true">${f.ic}</span><b>${esc(f.on(h.left))}</b>` : ''; }
   if (!fx) return;
   const key = f ? h.id + LANG : '';
   if (fx.dataset.k === key) return;
@@ -1845,8 +1849,20 @@ async function ocrRead(file, step) {
     return C.ocrSheet(C.ocrMerge(words(r1), words(r2)));
   } finally { worker.terminate(); }
 }
+// Фото проверяем по содержимому, а не по расширению: JPEG, PNG, WebP, HEIC; до 25 МБ.
+async function imageKind(file) {
+  if (!file || file.size > 25e6 || file.size < 100) return '';
+  const b = new Uint8Array(await file.slice(0, 16).arrayBuffer()), ascii = (i, n) => String.fromCharCode(...b.slice(i, i + n));
+  if (b[0] === 0xFF && b[1] === 0xD8 && b[2] === 0xFF) return 'jpeg';
+  if (b[0] === 0x89 && ascii(1, 3) === 'PNG') return 'png';
+  if (ascii(0, 4) === 'RIFF' && ascii(8, 4) === 'WEBP') return 'webp';
+  if (ascii(4, 4) === 'ftyp' && /^(heic|heix|hevc|heif|mif1|msf1|avif)$/.test(ascii(8, 4))) return 'heic';
+  return '';
+}
 async function svPhoto(file) {
-  sv.err = ''; sv.photo = null; sv.busy = T('Загружаю распознавание…', 'Ładuję rozpoznawanie…'); renderStats();
+  sv.err = ''; sv.photo = null;
+  if (!(await imageKind(file))) { haptic.err(); sv.err = file && file.size > 25e6 ? T('Фото больше 25 МБ — сделай снимок поменьше.', 'Zdjęcie ma ponad 25 MB — zrób mniejsze.') : T('Это не фото (нужен JPEG, PNG, WebP или HEIC).', 'To nie jest zdjęcie (potrzebny JPEG, PNG, WebP lub HEIC).'); const fi = $('sv-file'); if (fi) fi.value = ''; return renderStats(); }
+  sv.busy = T('Загружаю распознавание…', 'Ładuję rozpoznawanie…'); renderStats();
   const step = t => { sv.busy = t; const b = document.querySelector('[data-act="sv-photo"]'); if (b) b.textContent = t; };
   try {
     const r = await ocrRead(file, step);
@@ -2225,7 +2241,7 @@ function renderProfile() {
     <label class="field" style="margin-top:12px"><span>${T('Имя в рейтинге', 'Imię w rankingu')}</span><input class="in txt" id="pf-name" maxlength="40" value="${esc(DB.name)}" data-in="pf"></label>
     <div class="field" style="margin-top:12px"><span>${T('Значок', 'Ikona')}</span><div class="emojis">${EMOJI.map(e => `<button class="${DB.emoji === e ? 'on' : ''}" data-act="emoji" data-v="${e}">${e}</button>`).join('')}</div></div>
     <div class="field" style="margin-top:12px"><span>${T('Тема', 'Motyw')}</span><div class="chips">${th('auto', T('Как в Telegram', 'Jak w Telegramie'))}${th('dark', T('Тёмная', 'Ciemny'))}${th('light', T('Светлая', 'Jasny'))}</div></div>
-    <label class="switch" style="margin-top:10px"><span><b>${T('Праздничное оформление', 'Świąteczny wygląd')}</b><small>${T('Новый год, Хэллоуин, Пасха — за месяц; 8 марта и другие — на 2–3 дня', 'Nowy Rok, Halloween, Wielkanoc — miesiąc wcześniej; Dzień Kobiet i inne — na 2–3 dni')}</small></span><span class="tg"><input type="checkbox" data-act="fest-tg" ${DB.fest ? 'checked' : ''}><i></i></span></label>
+
     <div class="field" style="margin-top:12px"><span>${T('Свои станции на «Пиках»', 'Moje stanowiska w «Pikach»')}</span><button class="more-b" style="margin:0" data-act="st-edit"><span>${DB.mainSt.map(k => C.ST[k].name).join(' · ')}</span><small>${T('изменить', 'zmień')}</small><i aria-hidden="true">›</i></button></div>
     <div class="field" style="margin-top:12px"><span>${T('Неделя в календаре начинается с', 'Tydzień w kalendarzu zaczyna się od')}</span><div class="chips"><button class="chip${DB.ws === 'mon' ? ' on' : ''}" data-act="ws" data-v="mon">${T('понедельника', 'poniedziałku')}</button><button class="chip${DB.ws === 'sun' ? ' on' : ''}" data-act="ws" data-v="sun">${T('воскресенья', 'niedzieli')}</button></div></div>
   </div>
@@ -2397,8 +2413,6 @@ const ACT = {
     box.classList.toggle('open', on); el.setAttribute('aria-expanded', on); haptic.pick();
     DB.ui.open = on ? [...new Set([...DB.ui.open, k])] : DB.ui.open.filter(x => x !== k); save();
   },
-  'fest-off': () => { DB.fest = false; save(); haptic.pick(); renderFest(); toast(T('Праздничное оформление выключено. Вернуть — в профиле', 'Świąteczny wygląd wyłączony. Włączysz w profilu')); },
-  'fest-tg': el => { DB.fest = !!el.checked; save(); renderFest(); },
   'rank-who': el => { const x = (STATE.rankRows || [])[+el.dataset.i]; if (x) { haptic.pick(); rankWho(x); } },
   'ind-open': () => { haptic.pick(); indSheet(indMonthDefault()); loadIndStats(); },
   'ind-month': el => { haptic.pick(); indSheet(el.dataset.v); },

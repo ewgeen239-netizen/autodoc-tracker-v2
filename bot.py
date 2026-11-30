@@ -13,10 +13,13 @@ import hashlib
 import hmac
 import html
 import json
+import logging
 import os
 import re
+import sys
 import threading
 import time
+import traceback
 from datetime import timedelta
 from urllib.parse import urlencode
 
@@ -32,6 +35,37 @@ import shifts as SH
 TOKEN = os.environ.get("TOKEN") or os.environ.get("BOT_TOKEN")
 if not TOKEN:
     raise SystemExit("Не задан TOKEN (токен от @BotFather). Railway → Variables.")
+
+
+# ── секреты не попадают в логи ───────────────────────────────
+# При сетевых ошибках requests и telebot пишут адрес запроса
+# https://api.telegram.org/bot<TOKEN>/… — токен оказался бы в логах Railway.
+def redact(x):
+    s = str(x)
+    for secret in {TOKEN, os.environ.get("SUPABASE_SERVICE_KEY", "")}:
+        if secret and len(secret) > 8:
+            s = s.replace(secret, "***")
+    return s
+
+
+_print = print
+
+
+def print(*a, **k):  # noqa: A001 — все print в боте идут через redact
+    _print(*(redact(x) for x in a), **k)
+
+
+class _RedactFormatter(logging.Formatter):
+    def format(self, record):
+        return redact(super().format(record))
+
+
+def _hook(exc_type, exc, tb):
+    sys.stderr.write(redact("".join(traceback.format_exception(exc_type, exc, tb))))
+
+
+sys.excepthook = _hook
+threading.excepthook = lambda a: _hook(a.exc_type, a.exc_value, a.exc_traceback)
 WEBAPP_URL = os.environ.get("WEBAPP_URL", "").strip()
 if not WEBAPP_URL.startswith("https://"):
     raise SystemExit("WEBAPP_URL должен быть https-адресом Mini App (GitHub Pages).")
@@ -57,6 +91,10 @@ ADMIN_IDS = {int(x) for x in os.environ.get("ADMIN_TELEGRAM_IDS", "").split(",")
 TICK = int(os.environ.get("NOTIFY_TICK_SEC", "60"))
 
 bot = telebot.TeleBot(TOKEN, parse_mode="HTML", threaded=True, num_threads=4)
+for _h in telebot.logger.handlers or [logging.StreamHandler()]:
+    _h.setFormatter(_RedactFormatter(_h.formatter._fmt if _h.formatter else "%(asctime)s %(levelname)s %(message)s"))
+    if _h not in telebot.logger.handlers:
+        telebot.logger.addHandler(_h)
 STORE = SH.Store(SUPABASE_URL, SUPABASE_SERVICE_KEY)
 try:
     SCHED = SH.load_schedule()

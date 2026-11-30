@@ -6,7 +6,7 @@ import os
 import sys
 from types import SimpleNamespace as NS
 
-os.environ.update(TOKEN="1:TEST", ADMIN_TELEGRAM_IDS="42", SUPABASE_SERVICE_KEY="svc",
+os.environ.update(TOKEN="123456:TEST-token-for-tests", ADMIN_TELEGRAM_IDS="42", SUPABASE_SERVICE_KEY="svc",
                   WEBAPP_URL="https://example.github.io/app/")
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 import bot as B  # noqa: E402
@@ -175,6 +175,15 @@ SENT.clear(); B.handle_cb(call("wh_m13"), 5550001, "wh_m13")
 assert PATCH_U == [("5550001", {"warehouse": "m13"})] and "Склад M13 подключён" in EDITS[-1] and "▰▰▰▰▰" in EDITS[-2]
 assert B.user_wh(5550001) == "m13" and SENT                         # дальше — обычное меню
 ok("склад: выбор при первом входе, M13 открыт, остальные «скоро»")
+
+# токен бота и ключ базы не попадают в логи
+import logging, io
+assert B.redact(f"Max retries exceeded with url: /bot{B.TOKEN}/getUpdates") == "Max retries exceeded with url: /bot***/getUpdates"
+buf = io.StringIO(); h = logging.StreamHandler(buf); h.setFormatter(B._RedactFormatter("%(message)s")); B.telebot.logger.addHandler(h)
+B.telebot.logger.error("fail https://api.telegram.org/bot%s/sendMessage", B.TOKEN)
+assert B.TOKEN not in buf.getvalue() and "bot***/sendMessage" in buf.getvalue()
+B.telebot.logger.removeHandler(h)
+ok("токен бота не пишется в логи")
 
 # админы уходят в таблицу admins, лишние удаляются
 import shifts as SH_
