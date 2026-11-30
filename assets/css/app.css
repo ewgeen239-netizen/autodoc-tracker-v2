@@ -171,7 +171,7 @@ input,textarea,select{font:inherit;color:var(--text)}
 .slip-sub{font-size:13px;opacity:.82}
 .slip-bonus{display:flex;justify-content:space-between;align-items:center;margin:12px 0 6px;padding:10px 12px;border-radius:var(--r-in);
   background:rgba(43,33,23,.1);font-size:14px}
-.slip-bonus b{font:700 20px/1 var(--f-num)}
+.slip-bonus b{font:700 20px/1 var(--f-num);white-space:nowrap;flex:none}
 .slip-bonus.fresh b{animation:flash 1.1s ease-out}
 @keyframes flash{0%{color:#1a6b3a;transform:scale(1.12)}100%{transform:none}}
 .slip-empty{font-size:14px;margin-top:8px}
@@ -193,7 +193,7 @@ input,textarea,select{font:inherit;color:var(--text)}
 .strow-b small{display:block;color:var(--sub);font-size:12.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .meter{height:5px;border-radius:3px;background:var(--line);margin-top:7px;overflow:hidden}
 .meter i{display:block;height:100%;border-radius:3px;transition:width .6s cubic-bezier(.2,.8,.2,1)}
-.strow-r{text-align:right;font:700 21px/1 var(--f-num)}
+.strow-r{text-align:right;font:700 21px/1 var(--f-num);white-space:nowrap}
 .strow-r small{display:block;font:500 12px var(--f-txt);color:var(--sub)}
 .row2{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:20px}
 .tile{background:var(--card);border-radius:var(--r-card);padding:14px;text-align:left;box-shadow:var(--shadow);display:flex;flex-direction:column;gap:2px;
@@ -279,7 +279,8 @@ input.in{height:46px}
 .steps i.cur{background:var(--stc);box-shadow:0 0 0 2px var(--text)}
 .steps-l{display:flex;justify-content:space-between;color:var(--sub);font:500 13px var(--f-num);margin-top:4px}
 .gauge-f{display:flex;justify-content:space-between;align-items:center;margin-top:12px;padding-top:12px;border-top:1px solid var(--line)}
-.gauge-f b{font:800 30px/1 var(--f-num);color:var(--stc)}
+.gauge-f{gap:12px}
+.gauge-f b{font:800 30px/1 var(--f-num);color:var(--stc);white-space:nowrap;flex:none}
 .form{margin-top:12px}
 .form-h{font:600 20px/1.2 var(--f-num);margin-bottom:12px}
 .form .grid2{margin-bottom:10px}
@@ -744,3 +745,6 @@ body[data-fest]:not([data-fest=""]) .pg-h::after{content:var(--fest-ic,'');margi
 @keyframes fest-bob{50%{transform:translateY(-3px) rotate(-6deg)}}
 body[data-fest]:not([data-fest=""]) .tabs button.on::before{background:var(--fest-line);background-size:24px 3px}
 @media (prefers-reduced-motion: reduce){body[data-fest] .top::after,body[data-fest] .tabs::after,body[data-fest] .pg-h::after{animation:none}}
+
+/* ── масштаб содержимого (профиль → «Размер»): расположение то же; по умолчанию 90% ── */
+#view,#sheet-body,.gate-card{zoom:var(--ui-zoom,.9)}

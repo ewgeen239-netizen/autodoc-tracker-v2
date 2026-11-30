@@ -6,7 +6,7 @@
 'use strict';
 
 const C = window.Core, CFG = window.APP_CONFIG;
-const APP_VERSION = '20261130.0526';                                  // ставит tools/bump_version.py
+const APP_VERSION = '20261130.0552';                                  // ставит tools/bump_version.py
 // Скрипт Telegram создаёт WebApp и в обычном браузере — тогда это пустышка
 // версии 6.0. Работаем с ним только внутри Telegram, где есть подписанный initData.
 const TG_RAW = window.Telegram && window.Telegram.WebApp;
@@ -94,7 +94,7 @@ function defaults() {
       dark: 300, ekw: 22.95, deduct: 0 },
     wallet: { cur: null, draft: null, hist: [] },
     notify: { h2: true, h1: true, peaks: true, pay: true },
-    ui: { open: [] },
+    ui: { open: [], zoom: 0.9 },
   };
 }
 
@@ -168,7 +168,8 @@ function sanitize(raw) {
   if (Number.isFinite(+w.lastBonus)) d.wallet.lastBonus = fin(w.lastBonus, 0, 1e6);
   const nt = raw.notify || {};
   d.notify = { h2: (nt.h2 ?? nt.h12) !== false, h1: nt.h1 !== false, peaks: nt.peaks !== false, pay: nt.pay !== false };
-  d.ui = { open: (Array.isArray(raw.ui?.open) ? raw.ui.open : []).filter(k => ACC_KEYS.includes(k)) };
+  d.ui = { open: (Array.isArray(raw.ui?.open) ? raw.ui.open : []).filter(k => ACC_KEYS.includes(k)),
+    zoom: ZOOMS.includes(+raw.ui?.zoom) ? +raw.ui.zoom : 0.9 };
   return d;
 }
 
@@ -509,6 +510,7 @@ function pruneOldMonths() {
 
 // ═════════════════════ ТЕМА ═════════════════════
 function applyTheme() {
+  applyZoom();
   const root = document.documentElement;
   if (DB.theme === 'auto') {
     if (IN_TG && TG.colorScheme) root.dataset.theme = TG.colorScheme; else delete root.dataset.theme;
@@ -532,7 +534,8 @@ function countUp(el, to, fmt = money) {
   const from = Number(el.dataset.v || 0); el.dataset.v = to;
   if (REDUCED || Math.abs(to - from) < 0.005) { el.textContent = fmt(to); return; }
   const t0 = performance.now(), dur = 700;
-  const tick = now => { const k = Math.min(1, (now - t0) / dur), e = 1 - Math.pow(1 - k, 3); el.textContent = fmt(from + (to - from) * e); if (k < 1) requestAnimationFrame(tick); };
+  // k зажат в 0…1: время кадра бывает раньше t0 — иначе число на миг уходит в минус
+  const tick = now => { const k = Math.max(0, Math.min(1, (now - t0) / dur)), e = 1 - Math.pow(1 - k, 3); el.textContent = fmt(from + (to - from) * e); if (k < 1) requestAnimationFrame(tick); };
   requestAnimationFrame(tick);
 }
 
@@ -621,6 +624,7 @@ function renderHeader() {
   else av.innerHTML = `<span>${esc(DB.emoji)}</span>`;
   $('shift-chip-t').textContent = `${teamMeta(DB.team).label} ${DB.group}`;
   document.body.dataset.team = DB.team;
+  applyZoom();
   renderFest();
 }
 
@@ -1190,6 +1194,10 @@ const absText = (f, n) => n ? `${n} ${P(n, 'пропуск|пропуска|пр
 // ── раскрывающиеся разделы кошелька ──
 // Все разделы свёрнуты; в заголовке — суть одной строкой и стрелка (вниз —
 // свёрнут, вверх — открыт). Что открыто, помним между запусками.
+// Масштаб содержимого вкладок и нижних окон: расположение то же, помещается
+// больше данных. По умолчанию 90%; шапка и меню снизу не масштабируются.
+const ZOOMS = [0.8, 0.9, 1, 1.1];
+const applyZoom = () => document.documentElement.style.setProperty('--ui-zoom', String(DB.ui.zoom || 0.9));
 const ACC_KEYS = ['age', 'rate', 'hours', 'ovt', 'tax', 'break', 'hist'];
 const accOpen = k => DB.ui.open.includes(k);
 function acc(k, num, title, sub, body, cls = 'wstep') {
@@ -2240,6 +2248,7 @@ function renderProfile() {
     <div class="field"><span>${T('Язык', 'Język')}</span><div class="chips"><button class="chip${LANG === 'ru' ? ' on' : ''}" data-act="lang" data-v="ru">Русский</button><button class="chip${LANG === 'pl' ? ' on' : ''}" data-act="lang" data-v="pl">Polski</button></div></div>
     <label class="field" style="margin-top:12px"><span>${T('Имя в рейтинге', 'Imię w rankingu')}</span><input class="in txt" id="pf-name" maxlength="40" value="${esc(DB.name)}" data-in="pf"></label>
     <div class="field" style="margin-top:12px"><span>${T('Значок', 'Ikona')}</span><div class="emojis">${EMOJI.map(e => `<button class="${DB.emoji === e ? 'on' : ''}" data-act="emoji" data-v="${e}">${e}</button>`).join('')}</div></div>
+    <div class="field" style="margin-top:12px"><span>${T('Размер', 'Rozmiar')}</span><div class="chips">${ZOOMS.map(z => `<button class="chip${DB.ui.zoom === z ? ' on' : ''}" data-act="zoom" data-v="${z}">${Math.round(z * 100)}%</button>`).join('')}</div></div>
     <div class="field" style="margin-top:12px"><span>${T('Тема', 'Motyw')}</span><div class="chips">${th('auto', T('Как в Telegram', 'Jak w Telegramie'))}${th('dark', T('Тёмная', 'Ciemny'))}${th('light', T('Светлая', 'Jasny'))}</div></div>
 
     <div class="field" style="margin-top:12px"><span>${T('Свои станции на «Пиках»', 'Moje stanowiska w «Pikach»')}</span><button class="more-b" style="margin:0" data-act="st-edit"><span>${DB.mainSt.map(k => C.ST[k].name).join(' · ')}</span><small>${T('изменить', 'zmień')}</small><i aria-hidden="true">›</i></button></div>
@@ -2413,6 +2422,7 @@ const ACT = {
     box.classList.toggle('open', on); el.setAttribute('aria-expanded', on); haptic.pick();
     DB.ui.open = on ? [...new Set([...DB.ui.open, k])] : DB.ui.open.filter(x => x !== k); save();
   },
+  'zoom': el => { const z = +el.dataset.v; if (!ZOOMS.includes(z)) return; DB.ui.zoom = z; save(); haptic.pick(); applyZoom(); renderProfile(); },
   'rank-who': el => { const x = (STATE.rankRows || [])[+el.dataset.i]; if (x) { haptic.pick(); rankWho(x); } },
   'ind-open': () => { haptic.pick(); indSheet(indMonthDefault()); loadIndStats(); },
   'ind-month': el => { haptic.pick(); indSheet(el.dataset.v); },
