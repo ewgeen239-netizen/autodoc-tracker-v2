@@ -98,12 +98,14 @@ t('премия за обецность: 0 пропусков ×1,25, 1 — ×0,
   assert.equal(C.salary({ ...base, absences: 0 }).bonusBase, 400);
 });
 
-t('премия Indirect: входит в премию, облагается, переменная часть для отпускных', () => {
+t('премия Indirect и Cross Training: вместе с пиками × обецность, облагается, переменная часть', () => {
   const base = { month: '2026-10', rate: 30, hours: 100 };
-  const a = C.salary(base), b = C.salary({ ...base, indirect: 450, absences: 2 });
-  assert.equal(b.parts.bonus, 450);                          // обецность премию за пики режет, Indirect вводится как есть
-  const c = C.salary({ ...base, bonus: 400, indirect: 450, absences: 0 });
-  assert.equal(c.parts.bonus, 950); assert.equal(c.bonusPeaks, 500); assert.equal(c.indirect, 450);
+  const a = C.salary(base), b = C.salary({ ...base, indirect: 450 });
+  assert.equal(b.parts.bonus, 450);                          // без данных о пропусках множитель 1
+  const c = C.salary({ ...base, bonus: 400, indirect: 450, cross: 150, absences: 0 });
+  assert.equal(c.parts.bonus, 1250); assert.equal(c.bonusPeaks, 500); assert.equal(c.indirect, 450); assert.equal(c.cross, 150);
+  assert.equal(C.salary({ ...base, bonus: 400, indirect: 450, cross: 150, absences: 1 }).parts.bonus, 800);   // × 0,8
+  assert.equal(C.salary({ ...base, indirect: 450, absences: 2 }).parts.bonus, 0);                             // 2 пропуска — премии нет
   assert.equal(C.r2(b.brutto - a.brutto), 450);
   assert.ok(b.zus > a.zus && b.pit > a.pit);
   assert.equal(C.variableOf(b, { hours: 100 }).var, 450);
@@ -228,9 +230,9 @@ t('odcinek: налоги сходятся, недоплата премии ви�
   const low = C.slipCheck([{ month: '2026-10', kind: 'main', f, ovt: {}, other: [] }], { young: true, tracker: { bonusBase: 480, bonus: 600, pf: 1.25 } });
   assert.equal(low.level, 'bad');
   assert.match(low.items.find(i => i.level === 'bad').text, /100,00 zł/);
-  // Indirect тоже в премии: 480 × 1,25 + 100 = 700, в odcinku 500 — не хватает 200
-  const ind = C.slipCheck([{ month: '2026-10', kind: 'main', f, ovt: {}, other: [] }], { young: true, tracker: { bonusBase: 480, bonus: 700, pf: 1.25, indirect: 100 } });
-  assert.match(ind.items.find(i => i.level === 'bad').text, /Indirect 100,00.*Не хватает 200,00 zł/);
+  // Indirect тоже в премии: (480 + 100) × 1,25 = 725, в odcinku 500 — не хватает 225
+  const ind = C.slipCheck([{ month: '2026-10', kind: 'main', f, ovt: {}, other: [] }], { young: true, tracker: { bonusBase: 480, bonus: 725, pf: 1.25, indirect: 100 } });
+  assert.match(ind.items.find(i => i.level === 'bad').text, /\(пики 480,00 \+ Indirect 100,00\) × 1,25.*Не хватает 225,00 zł/);
   const onlyInd = C.slipCheck([{ month: '2026-10', kind: 'main', f, ovt: {}, other: [] }], { young: true, tracker: { bonusBase: 0, bonus: 500, pf: 1.25, indirect: 500 } });
   assert.equal(onlyInd.items.find(i => i.title === 'Премия').level, 'ok');
   // 26+: PIT = 12% от базы − 300; без PIT-2 — предупреждение
@@ -284,7 +286,7 @@ t('таблица Uli Bonus: строки станций, frekwencja и пери
     row('', '', '', 'OS', '45', '700', '-', '11:45:00', '-', '30,0%', '0:15:00', '12:00:00', '58,3', '130%', '540', '160', '0,631 zł', '100,96 zł'),
     row('Premia sztuki', '338,56 zł', '', 'INV PLC', '315', '-', '-', '-', '-', '-', '-', '-', '-', '-', '-', '-', '- zł', '- zł'),
     row('Premia indirect', '10,00 zł', '', 'OS PLC', '144', '-', '-', '-'),
-    row('Suma incydentów', '1'), row('Mnożnik frekwencji', '0,80'), row('Suma Premii', '278,85 zł'),
+    row('Suma incydentów', '1'), row('Mnożnik frekwencji', '0,80'), row('Suma Premii', '278,85 zł'), row('Cross Training', '25,00 zł'),
     row('OD 6:00', '01.11.26'), row('DO 6:00', '08.11.26'),
   ].join('\n');
   const s = C.parseSheet(txt);
@@ -292,7 +294,7 @@ t('таблица Uli Bonus: строки станций, frekwencja и пери
   assert.deepEqual(s.rows.os, { peaks: 700, hours: 12, bonus: 100.96 });
   assert.equal(Object.keys(s.rows).length, 2);                 // пустые OS PLC и INV PLC не берём
   assert.equal(s.from, '2026-11-01'); assert.equal(s.to, '2026-11-08');
-  assert.equal(s.incidents, 1); assert.equal(s.mult, 0.8); assert.equal(s.indirect, 10); assert.equal(s.total, 278.85); assert.equal(s.sztuki, 338.56);
+  assert.equal(s.incidents, 1); assert.equal(s.mult, 0.8); assert.equal(s.indirect, 10); assert.equal(s.total, 278.85); assert.equal(s.sztuki, 338.56); assert.equal(s.cross, 25);
   // таблица считает так же, как трекер: норма и ставка по «Czas + doliczony»
   assert.equal(r(C.calc('pa', 3000, 16).bonus), 237.6);
   assert.equal(r(C.calc('os', 700, 12).bonus), 100.96);
@@ -337,6 +339,7 @@ t('OCR: строки таблицы по словам с рамками, ста�
   row(140, ['Premia', 'indirect', '10,00', 'zł', '', '45', '700', '-', '11:45:00', '-', '30,0%', '0:15:00', '12:00:00', '58,3', '130%', '540', '160', '0,631', 'zł', '100,96', 'zł']);
   row(180, ['Suma', 'Incydentów', '1', '', 'INV', 'PLC', '315', '-', '-', '-', '-', '-', '-', '-']);
   row(220, ['Mnożnik', 'frekwencji', '0,80']);
+  row(240, ['Cross', 'Training', '25,00', 'zł']);
   row(260, ['OD', '6:00', '01.11.26']);
   row(300, ['DO', '6:00', '08.11.26']);
   const s = C.ocrSheet(words);
@@ -344,7 +347,7 @@ t('OCR: строки таблицы по словам с рамками, ста�
   assert.equal(s.rows.pa.peaks, 3000); assert.equal(s.rows.pa.hours, 16); assert.equal(s.rows.pa.bonus, 237.6); assert.equal(s.rows.pa.ok, true);
   assert.equal(s.rows.os.peaks, 700); assert.equal(s.rows.os.hours, 12); assert.equal(s.rows.os.ok, true);   // название не прочиталось
   assert.equal(s.from, '2026-11-01'); assert.equal(s.to, '2026-11-08');
-  assert.equal(s.incidents, 1); assert.equal(s.mult, 0.8); assert.equal(s.indirect, 10); assert.equal(s.sztuki, 338.56);
+  assert.equal(s.incidents, 1); assert.equal(s.mult, 0.8); assert.equal(s.indirect, 10); assert.equal(s.sztuki, 338.56); assert.equal(s.cross, 25);
 });
 
 t('OCR: норма в таблице не по регламенту — строка помечена, мусор не берём', () => {
@@ -369,6 +372,20 @@ t('OCR: бинаризация делает текст на цветных и т
   assert.equal(b[3 * w + 5], 255); assert.equal(b[3 * w + 50], 255);
   const m = C.ocrMerge([{ t: '6', c: 40, x0: 0, x1: 10, y0: 0, y1: 10 }, { t: '837', c: 50, x0: 14, x1: 40, y0: 0, y1: 10 }], [{ t: '6837', c: 90, x0: 0, x1: 40, y0: 0, y1: 10 }]);
   assert.deepEqual(m.map(x => x.t), ['6837']);
+});
+
+t('праздники: крупные — за месяц и неделю после, мелкие — 2–3 дня', () => {
+  const at = d => C.holidayNow(new Date(d + 'T10:00:00'));
+  assert.equal(at('2026-11-23'), null);                                     // до зимнего окна
+  assert.deepEqual(at('2026-11-24'), { id: 'xmas', tier: 'major', day: '2026-12-24', left: 30 });
+  assert.equal(at('2026-12-26').id, 'xmas'); assert.equal(at('2026-12-27').id, 'newyear');
+  assert.deepEqual(at('2027-01-07'), { id: 'newyear', tier: 'major', day: '2027-01-01', left: -6 });
+  assert.equal(at('2027-01-08'), null);
+  assert.equal(at('2026-11-28').id, 'andrzejki');                            // мелкий внутри зимнего окна важнее
+  assert.equal(at('2026-03-05'), null); assert.equal(at('2026-03-06').id, 'women'); assert.equal(at('2026-03-08').left, 0); assert.equal(at('2026-03-09').id, 'easter');   // дальше — окно Пасхи (5.04)
+  assert.equal(at('2026-10-01').id, 'halloween'); assert.equal(at('2026-11-07').id, 'halloween'); assert.equal(at('2026-11-08'), null);
+  assert.equal(at('2026-04-05').id, 'easter');                               // Пасха 2026 — 5 апреля
+  assert.equal(at('2026-02-12').id, 'fatthu'); assert.equal(at('2026-02-13').id, 'valentine');   // Tłusty czwartek (Пасха − 52) и Валентин рядом
 });
 
 function r(x) { return Math.round(x * 100) / 100; }

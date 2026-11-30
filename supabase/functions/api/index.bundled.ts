@@ -319,6 +319,19 @@ function payDayOk(month: string, day: string): boolean {
   return t >= Date.UTC(y, m - 1, 20) && t < Date.UTC(y, m + 2, 1) && t <= Date.now() + 864e5;
 }
 
+// Станции в строке рейтинга: только известные ключи и правдоподобные числа.
+const ST_KEYS = ["os", "pa", "sio", "pc", "plc", "pi", "op", "hr", "dp", "rod", "pod", "zk"];
+function stOf(raw: Record<string, unknown>): Record<string, { p: number; h: number }> {
+  const out: Record<string, { p: number; h: number }> = {};
+  for (const k of ST_KEYS) {
+    const v = raw[k] as Record<string, unknown> | undefined;
+    if (!v || typeof v !== "object") continue;
+    const p = Math.round(num(v.p, 0, 200_000)), h = Math.round(num(v.h, 0, 400) * 10) / 10;
+    if (p > 0 && h > 0 && p / h <= 600) out[k] = { p, h };
+  }
+  return out;
+}
+
 Deno.serve(async (req) => {
   const C = cors(req);
   const json = (obj: unknown, status = 200) =>
@@ -376,16 +389,18 @@ Deno.serve(async (req) => {
         const bonus = num(r.bonus, 0, 20_000);
         const ppc = hours > 0 ? peaks / hours : 0;
         const pf = [0, 0.8, 1, 1.25].includes(Number(r.pf)) ? Number(r.pf) : null;   // обецность, для пересчёта в боте
-        // Премия в рейтинге = пики × обецность + Indirect. Indirect берём из своей
-        // таблицы (его пишет action indirect), а не со слов клиента.
+        // Премия в рейтинге = (пики + Indirect + Cross Training) × обецность. Indirect
+        // берём из своей таблицы (его пишет action indirect), а не со слов клиента;
+        // Cross Training хранится только на телефоне — верим, но не больше 5000 zł.
+        const cross = num(r.cross, 0, 5000);
         let indirect = 0;
         if (Number(r.indirect) > 0) {
           const ir = await db(`indirect?uid=eq.${uid}&month=eq.${month}&select=amount&limit=1`);
           if (ir.ok) indirect = Number((await ir.json())[0]?.amount ?? 0) || 0;
         }
         // правдоподобие: самая щедрая ставка — 0,74 zł за штуку сверх нормы,
-        // плюс 25% за обецность (премия в рейтинге — с этим множителем)
-        if (bonus > peaks * 0.74 * 1.25 + indirect + 0.01 || ppc > 600 || hours > shifts * 16 + 0.01)
+        // плюс 25% за обецность на всю премию
+        if (bonus > (peaks * 0.74 + indirect + cross) * 1.25 + 0.01 || ppc > 600 || hours > shifts * 16 + 0.01)
           return json({ error: "implausible" }, 422);
         const row = {
           uid, month, pub: await pubId(uid),
@@ -397,6 +412,8 @@ Deno.serve(async (req) => {
           bonus: Math.round(bonus * 100) / 100, peaks, hours: Math.round(hours * 10) / 10, shifts,
           ppc: Math.round(ppc * 10) / 10, updated_at: new Date().toISOString(),
           ...(pf === null ? {} : { pf }),
+          // по станциям: штуки и часы — для роли (упаковщик, пикер…) и окна человека в рейтинге
+          ...(r.st && typeof r.st === "object" ? { st: stOf(r.st as Record<string, unknown>) } : {}),
         };
         const res = await db("leaderboard", { method: "POST", headers: { Prefer: "resolution=merge-duplicates,return=minimal" }, body: JSON.stringify(row) });
         return res.ok ? json({ ok: true }) : json({ error: "db" }, 500);

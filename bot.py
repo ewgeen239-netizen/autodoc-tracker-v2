@@ -355,12 +355,69 @@ def cmd_start(m):
         return
     register(m.from_user)
     STATE.pop(m.from_user.id, None)
-    send(m.chat.id, welcome(m.from_user), main_kb(), effect="party" if m.text.startswith("/start") else None)
-    # первый вход: сразу просим вписать смену — без неё нет графика и оповещений
     u = get_user(m.from_user.id)
+    # первый вход: сначала склад (открыт пока только M13), потом смена
+    if not user_wh(m.from_user.id, u):
+        return send(m.chat.id, WH_TEXT, wh_kb())
+    start_menu(m.chat.id, m.from_user, u, effect="party" if m.text.startswith("/start") else None)
+
+
+def start_menu(chat_id, user, u=None, effect=None):
+    send(chat_id, welcome(user), main_kb(), effect=effect)
+    # без смены нет графика и оповещений — просим выбрать сразу
     if STORE.ok() and SCHED and not (u or {}).get("team"):
-        send(m.chat.id, "⚙️ <b>Сначала выбери свою смену и группу</b>\n\nПо ним бот соберёт график и будет напоминать о сменах.",
+        send(chat_id, "⚙️ <b>Сначала выбери свою смену и группу</b>\n\nПо ним бот соберёт график и будет напоминать о сменах.",
              team_kb())
+
+
+# ── склады AUTODOC в Щецине ──────────────────────────────────
+# Открыт пока только M13. Остальные видны с замком: когда для склада появятся
+# графики и ставки, достаточно поставить open=True — выбор и переход уже есть.
+WAREHOUSES = [("m13", "M13", "Outbound", True), ("m10", "M10", "", False), ("m40", "M40", "центральный склад", False)]
+WH = {k: (name, sub, op) for k, name, sub, op in WAREHOUSES}
+WH_MEM = {}          # uid → склад, если в базе ещё нет колонки bot_users.warehouse
+WH_TEXT = ("🏭 <b>Выбери свой склад</b>\n\nAUTODOC, Szczecin. От склада зависят графики, станции и ставки. "
+           "Сейчас трекер работает на <b>M13</b>, остальные склады подключим скоро.")
+
+
+def user_wh(uid, u=None):
+    if u is None:
+        u = get_user(uid)
+    return (u or {}).get("warehouse") or WH_MEM.get(str(uid), "")
+
+
+def wh_kb():
+    kb = InlineKeyboardMarkup(row_width=1)
+    for k, name, sub, op in WAREHOUSES:
+        kb.add(InlineKeyboardButton(f"{'🏭' if op else '🔒'} {name}{' · ' + sub if sub else ''}{'' if op else ' · скоро'}",
+                                    callback_data=f"wh_{k}"))
+    return kb
+
+
+def set_wh(uid, k):
+    WH_MEM[str(uid)] = k
+    if STORE.ok():
+        try:
+            STORE.patch_user(str(uid), {"warehouse": k})
+        except Exception as e:                    # колонки ещё нет — schema.sql не запускали
+            print("warehouse:", e)
+
+
+def wh_connect(c, k):
+    """Переход на склад: сообщение «заряжается» по шагам, потом меню."""
+    name = WH[k][0]
+    for bar in ("▰▱▱▱▱", "▰▰▰▱▱", "▰▰▰▰▰"):
+        edit(c, f"🏭 Подключаю склад <b>{name}</b>…\n\n<code>{bar}</code>")
+        time.sleep(0.35)
+    edit(c, f"✅ <b>Склад {name} подключён</b>\n\nГрафики, станции и ставки — для {name}. Сменить: /sklad")
+
+
+@bot.message_handler(commands=["sklad", "warehouse"])
+def cmd_sklad(m):
+    if flood(m.from_user.id):
+        return
+    cur = user_wh(m.from_user.id)
+    send(m.chat.id, WH_TEXT + (f"\n\nСейчас: <b>{WH[cur][0]}</b>" if cur in WH else ""), wh_kb())
 
 
 @bot.message_handler(commands=["today", "week", "month", "shifts"])
@@ -1335,6 +1392,14 @@ def on_cb(c):
 
 def handle_cb(c, uid, d):
     chat = c.message.chat.id
+    if d.startswith("wh_") and d[3:] in WH:
+        k = d[3:]
+        name, _, op = WH[k]
+        if not op:
+            return bot.answer_callback_query(c.id, f"🔒 Склад {name} подключим скоро. Пока трекер работает на M13.", show_alert=True)
+        set_wh(uid, k)
+        wh_connect(c, k)
+        return start_menu(chat, c.from_user, get_user(uid), effect="party")
     if d == "menu":
         STATE.pop(uid, None)
         return edit(c, welcome(c.from_user), main_kb())
@@ -1584,7 +1649,7 @@ def setup():
         bot.set_my_commands([
             BotCommand("start", "Меню и трекер"), BotCommand("today", "Смена сегодня"),
             BotCommand("week", "Смены на неделю"), BotCommand("month", "Смены за месяц"),
-            BotCommand("team", "Выбрать смену и группу"), BotCommand("notify", "Оповещения"),
+            BotCommand("team", "Выбрать смену и группу"), BotCommand("sklad", "Выбрать склад"), BotCommand("notify", "Оповещения"),
             BotCommand("rating", "Рейтинг премий"), BotCommand("calc", "Посчитать премию"),
             BotCommand("pay", "Когда обновится кошелёк"), BotCommand("calendar", "Смены в календарь телефона"),
         ])

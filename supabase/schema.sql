@@ -37,6 +37,8 @@ alter table public.leaderboard add column if not exists pub text;
 -- смена и группа — для бейджа «DARK A» в рейтинге
 alter table public.leaderboard add column if not exists team text;
 alter table public.leaderboard add column if not exists grp  text;
+-- по станциям {os:{p,h},…} — роль в рейтинге (упаковщик, пикер…) и окно человека
+alter table public.leaderboard add column if not exists st jsonb;
 create index if not exists leaderboard_month_bonus_idx on public.leaderboard (month, bonus desc);
 
 alter table public.leaderboard enable row level security;
@@ -47,7 +49,7 @@ create policy "leaderboard read" on public.leaderboard for select using (true);
 
 -- Telegram ID наружу не отдаём: анону — только безопасные колонки.
 revoke select on public.leaderboard from anon, authenticated;
-grant select (pub, month, name, emoji, photo_url, bonus, peaks, hours, shifts, ppc, team, grp, updated_at)
+grant select (pub, month, name, emoji, photo_url, bonus, peaks, hours, shifts, ppc, team, grp, st, updated_at)
   on public.leaderboard to anon, authenticated;
 
 
@@ -79,6 +81,7 @@ alter table public.bot_users add column if not exists notify     jsonb default '
 alter table public.bot_users add column if not exists rebuild    boolean default false; -- пересобрать смены
 alter table public.bot_users add column if not exists off        jsonb default '[]'::jsonb; -- дни отпуска из приложения
 alter table public.bot_users add column if not exists updated_at timestamptz default now();
+alter table public.bot_users add column if not exists warehouse  text;               -- m13 | m10 | m40 (открыт пока M13)
 create index if not exists bot_users_rebuild_idx on public.bot_users (rebuild) where rebuild;
 alter table public.bot_users enable row level security;
 

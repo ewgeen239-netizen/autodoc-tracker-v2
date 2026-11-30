@@ -10,14 +10,14 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Fira+Sans+Extra+Condensed:wght@500;600;700;800&family=Golos+Text:wght@400;500;600;700&display=swap">
-<link rel="stylesheet" href="assets/css/app.css?v=20261124.0717">
+<link rel="stylesheet" href="assets/css/app.css?v=20261130.0516">
 <script src="https://telegram.org/js/telegram-web-app.js"></script>
-<script src="assets/js/config.js?v=20261124.0717" defer></script>
-<script src="assets/js/core.js?v=20261124.0717" defer></script>
-<script src="assets/js/slip.js?v=20261124.0717" defer></script>
-<script src="assets/js/app.js?v=20261124.0717" defer></script>
+<script src="assets/js/config.js?v=20261130.0516" defer></script>
+<script src="assets/js/core.js?v=20261130.0516" defer></script>
+<script src="assets/js/slip.js?v=20261130.0516" defer></script>
+<script src="assets/js/app.js?v=20261130.0516" defer></script>
 </head>
-<body data-team="dark">
+<body data-team="dark" data-page="home">
 
 <!-- Загрузчик: паллета собирается, пока идут проверки -->
 <div id="boot" class="boot" role="status" aria-live="polite">
@@ -52,6 +52,7 @@
   </div>
 </div>
 
+<div id="fest-fx" class="fest-fx" aria-hidden="true"></div>
 <div id="app" class="app" hidden>
   <header class="top" id="top">
     <button class="me" data-act="go" data-to="profile" aria-label="Профиль" data-pl-aria="Profil">
@@ -68,6 +69,7 @@
   <main id="view">
     <!-- ГЛАВНАЯ -->
     <section class="page on" id="p-home" data-tab="home">
+      <div class="fest-bar" id="fest-bar" hidden></div>
       <div class="plate" id="home-plate">
         <div class="plate-top"><span class="plate-code" id="plate-code">M13-OUT-0000</span><span id="plate-month">Месяц</span></div>
         <div class="plate-num"><span class="num" id="plate-bonus" data-v="0">0,00</span><span class="cur">zł</span></div>
@@ -146,8 +148,7 @@
       <div class="slip" id="slip"></div>
       <div id="wallet-form"></div>
       <div id="wallet-break"></div>
-      <h2 class="sec" data-pl="Poprzednie wypłaty">Прошлые выплаты</h2>
-      <div id="wallet-hist" class="list"></div>
+      <div id="wallet-histw"></div>
     </section>
 
     <!-- ЕЩЁ -->
@@ -168,7 +169,7 @@
 
     <!-- подстраницы -->
     <section class="page sub" id="p-rating"><h1 class="pg-h" data-pl="Ranking premii">Рейтинг премий</h1>
-      <p class="hint" style="margin:-6px 0 12px" data-pl="Premia: piki z obecnością (bez nieobecności ×1,25) + Indirect.">Премия: пики с обецностью (без пропусков ×1,25) + Indirect.</p>
+      <p class="hint" style="margin:-6px 0 12px" data-pl="Premia: (piki + Indirect + Cross Training) × obecność (bez nieobecności ×1,25). Naciśnij osobę — zobaczysz jej stanowiska.">Премия: (пики + Indirect + Cross Training) × обецность (без пропусков ×1,25). Нажми на человека — увидишь его станции.</p>
       <div class="month-nav"><button class="ico" data-act="rank-move" data-v="-1" aria-label="Предыдущий месяц" data-pl-aria="Poprzedni miesiąc">‹</button><b id="rank-month">—</b><button class="ico" data-act="rank-move" data-v="1" aria-label="Следующий месяц" data-pl-aria="Następny miesiąc">›</button></div>
       <div id="rank-list" class="list"></div></section>
     <section class="page sub" id="p-odcinek"><h1 class="pg-h" data-pl="Sprawdzenie odcinka">Проверка odcinek</h1>

@@ -6,7 +6,7 @@
 'use strict';
 
 const C = window.Core, CFG = window.APP_CONFIG;
-const APP_VERSION = '20261124.0717';                                  // ставит tools/bump_version.py
+const APP_VERSION = '20261130.0516';                                  // ставит tools/bump_version.py
 // Скрипт Telegram создаёт WebApp и в обычном браузере — тогда это пустышка
 // версии 6.0. Работаем с ним только внутри Telegram, где есть подписанный initData.
 const TG_RAW = window.Telegram && window.Telegram.WebApp;
@@ -68,6 +68,16 @@ const RE_DAY = /^\d{4}-\d{2}-\d{2}$/, RE_MK = /^\d{4}-\d{2}$/, RE_HM = /^\d{2}:\
 const fin = (v, lo, hi, d = 0) => { const n = Number(v); return Number.isFinite(n) ? Math.min(hi, Math.max(lo, n)) : d; };
 const str = (v, max) => String(v ?? '').slice(0, max);
 
+// Склады AUTODOC в Щецине. Трекер пока работает только на M13 — остальные
+// видны с плашкой «скоро» и откроются, когда для них появятся графики и ставки.
+const WAREHOUSES = [
+  { id: 'm13', name: 'M13', sub: 'Outbound', open: true },
+  { id: 'm10', name: 'M10', sub: '', open: false },
+  { id: 'm40', name: 'M40', sub: () => T('центральный склад', 'magazyn centralny'), open: false },
+];
+const whOf = id => WAREHOUSES.find(w => w.id === id) || WAREHOUSES[0];
+const whSub = w => typeof w.sub === 'function' ? w.sub() : w.sub;
+
 // Свои станции на вкладке «Пики»: 3–5 штук, остальные — под «Дополнительно».
 const MAIN_ST = ['os', 'pa', 'sio', 'pc', 'plc'], MAIN_MIN = 3, MAIN_MAX = 5;
 function cleanMain(v) {
@@ -77,13 +87,14 @@ function cleanMain(v) {
 
 function defaults() {
   return {
-    v: 2, uid: '', name: '', emoji: '👷', photo: '', team: 'dark', group: 'A', teamAt: 0,
+    v: 2, uid: '', name: '', emoji: '👷', photo: '', team: 'dark', group: 'A', teamAt: 0, wh: '',
     ws: 'mon', theme: 'auto', lang: '', consent: null, mainSt: MAIN_ST.slice(),
-    entries: [], archive: {}, notes: [], urlop: {}, absent: {}, ovt: [], slips: [], indirect: [],
+    entries: [], archive: {}, notes: [], urlop: {}, absent: {}, ovt: [], slips: [], indirect: [], cross: [],
     profile: { birth: '', birthOk: false, rateMode: '33.00', rate: 33.00, kup: 'local', pit2: true, ppk: false, nightBasis: 'min', extra: 0,
       dark: 300, ekw: 22.95, deduct: 0 },
     wallet: { cur: null, draft: null, hist: [] },
     notify: { h2: true, h1: true, peaks: true, pay: true },
+    ui: { open: [] }, fest: true,
   };
 }
 
@@ -97,6 +108,8 @@ function sanitize(raw) {
   d.team = ['dark', 'orange', 'green'].includes(raw.team) ? raw.team : 'dark';
   d.group = /^[A-F]$/.test(raw.group) ? raw.group : 'A';
   d.teamAt = fin(raw.teamAt, 0, 9e15);
+  // кто уже выбрал смену до появления выбора склада — работает на M13
+  d.wh = WAREHOUSES.some(w => w.id === raw.wh && w.open) ? raw.wh : d.teamAt ? 'm13' : '';
   d.ws = raw.ws === 'sun' ? 'sun' : 'mon';
   d.lang = LANGS.includes(raw.lang) ? raw.lang : '';
   d.mainSt = cleanMain(raw.mainSt);
@@ -119,11 +132,12 @@ function sanitize(raw) {
     id: fin(o.id, 0, 9e15, Date.now()), date: o.date, hours: fin(o.hours, 0, 16), pct: o.pct === 50 ? 50 : 100, night: !!o.night,
   })).filter(o => o.hours > 0);
   d.slips = (Array.isArray(raw.slips) ? raw.slips : []).map(cleanSlip).filter(Boolean).slice(-36);
-  const indSeen = new Set();
-  d.indirect = (Array.isArray(raw.indirect) ? raw.indirect : []).filter(x => x && RE_MK.test(x.month)).reverse()
-    .filter(x => !indSeen.has(x.month) && indSeen.add(x.month))
+  // Indirect и Cross Training: по месяцу одна запись — сумма из pasku и часы
+  const monthly = arr => { const seen = new Set(); return (Array.isArray(arr) ? arr : []).filter(x => x && RE_MK.test(x.month)).reverse()
+    .filter(x => !seen.has(x.month) && seen.add(x.month))
     .map(x => ({ month: x.month, amount: fin(x.amount, 0, 20000), hours: fin(x.hours, 0, 400), at: str(x.at, 40) }))
-    .filter(x => x.amount > 0 && x.hours > 0).reverse().slice(-24);
+    .filter(x => x.amount > 0 && x.hours > 0).reverse().slice(-24); };
+  d.indirect = monthly(raw.indirect); d.cross = monthly(raw.cross);
   const p = raw.profile || {};
   d.profile = {
     birth: RE_DAY.test(p.birth) ? p.birth : '', birthOk: !!p.birthOk && RE_DAY.test(p.birth),
@@ -132,6 +146,8 @@ function sanitize(raw) {
     rate: ['32.00', '33.50'].includes(p.rateMode) ? Number(p.rateMode) : fin(p.rate, 0, 500, 33.00), kup: p.kup === 'commute' ? 'commute' : 'local',
     pit2: p.pit2 !== false, ppk: !!p.ppk, nightBasis: p.nightBasis === 'own' ? 'own' : 'min', extra: fin(p.extra, 0, 1e5),
     dark: fin(p.dark ?? 300, 0, 5000), ekw: fin(p.ekw ?? 22.95, 0, 1000), deduct: fin(p.deduct, 0, 5000),
+    // личное, только на телефоне (и в своём облаке Telegram): номер работника и дата начала работы
+    empId: str(p.empId, 12).replace(/[^\dA-Za-z-]/g, ''), started: RE_DAY.test(p.started) ? p.started : '',
   };
   const w = raw.wallet || {};
   const cleanInp = i => i && RE_MK.test(i.month) ? {
@@ -152,6 +168,8 @@ function sanitize(raw) {
   if (Number.isFinite(+w.lastBonus)) d.wallet.lastBonus = fin(w.lastBonus, 0, 1e6);
   const nt = raw.notify || {};
   d.notify = { h2: (nt.h2 ?? nt.h12) !== false, h1: nt.h1 !== false, peaks: nt.peaks !== false, pay: nt.pay !== false };
+  d.fest = raw.fest !== false;
+  d.ui = { open: (Array.isArray(raw.ui?.open) ? raw.ui.open : []).filter(k => ACC_KEYS.includes(k)) };
   return d;
 }
 
@@ -253,9 +271,11 @@ function pushRank() {
       toast(T('Администратор исправил твои записи пиков', 'Administrator poprawił twoje wpisy pików'));
     }
     const s = C.monthSnapshot(DB.entries, m);
-    // В рейтинг — вся премия, как на главной: пики × обецность + Indirect
-    const indirect = indAmount(m), pf = C.premiumFactor(autoHours(m).absences), bonus = C.r2(s.bonus * pf + indirect);
-    api('rank', { row: { month: m, name: DB.name || T('Аноним', 'Anonim'), emoji: DB.emoji, team: DB.team, group: DB.group, bonus, indirect, pf, peaks: s.peaks, hours: s.hours, shifts: s.shifts, ppc: s.ppc } }).catch(() => {});
+    // В рейтинг — вся премия, как на главной: (пики + Indirect + Cross Training) × обецность.
+    // По станциям — штуки и часы: из них роль (упаковщик, пикер…) и окно человека в рейтинге.
+    const pf = C.premiumFactor(autoHours(m).absences), indirect = indAmount(m), cross = ctAmount(m), bonus = C.r2((s.bonus + indirect + cross) * pf);
+    const st = Object.fromEntries(Object.entries(s.st).map(([k, v]) => [k, { p: v.peaks, h: v.hours }]));
+    api('rank', { row: { month: m, name: DB.name || T('Аноним', 'Anonim'), emoji: DB.emoji, team: DB.team, group: DB.group, bonus, indirect, cross, pf, peaks: s.peaks, hours: s.hours, shifts: s.shifts, ppc: s.ppc, st } }).catch(() => {});
   }, 1500);
 }
 
@@ -395,9 +415,20 @@ async function boot() {
 // кошелёк (часы из графика) и оповещения бота.
 function onboard() {
   const teams = STATE.sched ? Object.keys(STATE.sched.teams) : ['dark', 'orange', 'green'];
-  const t = STATE.obTeam, g = STATE.obGroup;
+  const t = STATE.obTeam, g = STATE.obGroup, card = document.querySelector('#consent .gate-card');
   $('consent').hidden = false;
-  document.querySelector('#consent .gate-card').innerHTML = `<div class="tape" aria-hidden="true"></div>
+  // шаг 1: склад. Открыт только M13, остальные — «скоро»
+  if (!STATE.obWh && !DB.wh) {
+    card.innerHTML = `<div class="tape" aria-hidden="true"></div>
+      <h1 class="gate-h">${T('Твой склад', 'Twój magazyn')}</h1>
+      <p>${T('AUTODOC, Szczecin. Выбери склад, на котором работаешь: от него зависят графики смен, станции и ставки.', 'AUTODOC, Szczecin. Wybierz magazyn, na którym pracujesz: od niego zależą grafiki zmian, stanowiska i stawki.')}</p>
+      <div class="wh-list">${WAREHOUSES.map(w => `<button class="wh-b${w.open ? '' : ' soon'}" data-act="ob-wh" data-v="${w.id}"${w.open ? '' : ' aria-disabled="true"'}>
+        <span class="wh-ic" aria-hidden="true">🏭</span><span class="wh-t"><b>${w.name}</b>${whSub(w) ? `<small>${esc(whSub(w))}</small>` : ''}</span>
+        ${w.open ? `<span class="wh-go" aria-hidden="true">›</span>` : `<span class="wh-soon">${T('скоро', 'wkrótce')}</span>`}</button>`).join('')}</div>`;
+    return;
+  }
+  card.innerHTML = `<div class="tape" aria-hidden="true"></div>
+    <div class="wh-chip">🏭 ${T('Склад', 'Magazyn')} <b>${whOf(STATE.obWh || DB.wh).name}</b></div>
     <h1 class="gate-h">${T('Твоя смена', 'Twoja zmiana')}</h1>
     <p>${T('Выбери бригаду и группу, как в графике на складе. По ним строятся календарь, часы в кошельке и напоминания в Telegram. Поменять можно в любой момент.', 'Wybierz brygadę i grupę jak w grafiku na magazynie. Na tej podstawie powstaje kalendarz, godziny w portfelu i przypomnienia w Telegramie. Zmienisz to w każdej chwili.')}</p>
     <div class="teams" style="margin-top:14px">${teams.map(k => { const m = teamMeta(k); return `<button class="team-b${k === t ? ' on' : ''}" style="--tc:${TEAM_COL[k] || 'var(--acc)'}" data-act="ob-team" data-v="${k}"><b>${esc(m.label)}</b><small>${esc((LANG === 'pl' && m.legend_pl) || m.legend || '')}</small></button>`; }).join('')}</div>
@@ -549,6 +580,7 @@ function go(to) {
   if (isTab) { STATE.stack = []; STATE.tab = to; }
   else if (STATE.stack[STATE.stack.length - 1] !== to) STATE.stack.push(to);
   document.querySelectorAll('.page').forEach(p => p.classList.toggle('on', p.id === 'p-' + to));
+  document.body.dataset.page = to;
   document.querySelectorAll('#tabs button').forEach(b => b.classList.toggle('on', b.dataset.to === (isTab ? to : STATE.tab)));
   if (tgv('6.1')) { STATE.stack.length ? TG.BackButton.show() : TG.BackButton.hide(); }
   window.scrollTo(0, 0);
@@ -592,21 +624,53 @@ function renderHeader() {
   document.body.dataset.team = DB.team;
 }
 
+// ═════════════════════ ПРАЗДНИКИ ═════════════════════
+// Оформление появляется само: крупные праздники — за месяц и неделю после,
+// мелкие — на 2–3 дня (окна — C.holidayNow). Выключается в профиле.
+const FEST = () => ({
+  xmas:        { ic: '🎄', fx: ['❄', '❅', '✦'], on: d => d > 0 ? T(`До Рождества ${d} ${P(d, 'день|дня|дней', 'dzień|dni|dni')}`, `Do Świąt ${d} ${P(d, 'dzień|dni|dni', 'dzień|dni|dni')}`) : d === 0 ? T('Сегодня Wigilia — тёплого вечера!', 'Dziś Wigilia — ciepłego wieczoru!') : T('С Рождеством! Wesołych Świąt', 'Wesołych Świąt!') },
+  newyear:     { ic: '🎆', fx: ['✦', '❄', '✧'], on: d => d > 0 ? T(`До Нового года ${d} ${P(d, 'день|дня|дней', 'dzień|dni|dni')}`, `Do Nowego Roku ${d} ${P(d, 'dzień|dni|dni', 'dzień|dni|dni')}`) : T('С Новым годом! Szczęśliwego Nowego Roku', 'Szczęśliwego Nowego Roku!') },
+  halloween:   { ic: '🎃', fx: ['🦇', '🍂', '✦'], on: d => d > 0 ? T(`До Хэллоуина ${d} ${P(d, 'день|дня|дней', 'dzień|dni|dni')}`, `Do Halloween ${d} ${P(d, 'dzień|dni|dni', 'dzień|dni|dni')}`) : T('Счастливого Хэллоуина!', 'Wesołego Halloween!') },
+  easter:      { ic: '🐣', fx: ['🌷', '✿', '✦'], on: d => d > 0 ? T(`До Пасхи ${d} ${P(d, 'день|дня|дней', 'dzień|dni|dni')}`, `Do Wielkanocy ${d} ${P(d, 'dzień|dni|dni', 'dzień|dni|dni')}`) : T('Wesołych Świąt Wielkanocnych!', 'Wesołych Świąt Wielkanocnych!') },
+  women:       { ic: '🌷', fx: ['🌷', '✿'], on: d => d > 0 ? T(`8 марта через ${d} ${P(d, 'день|дня|дней', 'dzień|dni|dni')}`, `Dzień Kobiet za ${d} ${P(d, 'dzień|dni|dni', 'dzień|dni|dni')}`) : T('С 8 марта! Dzień Kobiet', 'Wszystkiego najlepszego z okazji Dnia Kobiet!') },
+  valentine:   { ic: '❤️', fx: ['❤', '♡'], on: d => d > 0 ? T(`День святого Валентина через ${d} ${P(d, 'день|дня|дней', 'dzień|dni|dni')}`, `Walentynki za ${d} ${P(d, 'dzień|dni|dni', 'dzień|dni|dni')}`) : T('С Днём святого Валентина!', 'Szczęśliwych Walentynek!') },
+  fatthu:      { ic: '🍩', fx: ['✦'], on: d => d > 0 ? T(`Tłusty czwartek через ${d} ${P(d, 'день|дня|дней', 'dzień|dni|dni')} — пончики!`, `Tłusty czwartek za ${d} ${P(d, 'dzień|dni|dni', 'dzień|dni|dni')}!`) : T('Tłusty czwartek — время пончиков!', 'Tłusty czwartek — czas na pączki!') },
+  mother:      { ic: '💐', fx: ['✿'], on: d => d > 0 ? T(`Dzień Matki через ${d} ${P(d, 'день|дня|дней', 'dzień|dni|dni')}`, `Dzień Matki za ${d} ${P(d, 'dzień|dni|dni', 'dzień|dni|dni')}`) : T('Сегодня Dzień Matki — позвони маме', 'Dziś Dzień Matki — zadzwoń do mamy') },
+  child:       { ic: '🎈', fx: ['✦'], on: d => d > 0 ? T(`Dzień Dziecka через ${d} ${P(d, 'день|дня|дней', 'dzień|dni|dni')}`, `Dzień Dziecka za ${d} ${P(d, 'dzień|dni|dni', 'dzień|dni|dni')}`) : T('С Днём ребёнка!', 'Wesołego Dnia Dziecka!') },
+  boy:         { ic: '🧢', fx: ['✦'], on: d => d > 0 ? T(`Dzień Chłopaka через ${d} ${P(d, 'день|дня|дней', 'dzień|dni|dni')}`, `Dzień Chłopaka za ${d} ${P(d, 'dzień|dni|dni', 'dzień|dni|dni')}`) : T('С Dzień Chłopaka!', 'Wszystkiego najlepszego z okazji Dnia Chłopaka!') },
+  independence:{ ic: '🇵🇱', fx: ['✦'], on: d => d > 0 ? T(`11 ноября — Święto Niepodległości через ${d} ${P(d, 'день|дня|дней', 'dzień|dni|dni')}`, `Święto Niepodległości za ${d} ${P(d, 'dzień|dni|dni', 'dzień|dni|dni')}`) : T('Сегодня Święto Niepodległości', 'Dziś Narodowe Święto Niepodległości') },
+  andrzejki:   { ic: '🕯️', fx: ['✦', '✧'], on: d => d > 0 ? T(`Andrzejki через ${d} ${P(d, 'день|дня|дней', 'dzień|dni|dni')} — гадания на воске`, `Andrzejki za ${d} ${P(d, 'dzień|dni|dni', 'dzień|dni|dni')}`) : T('Andrzejki — вечер гаданий', 'Andrzejki — wieczór wróżb') },
+});
+function renderFest() {
+  const h = DB.fest ? C.holidayNow() : null, f = h && FEST()[h.id], bar = $('fest-bar'), fx = $('fest-fx'), plate = $('home-plate');
+  document.body.dataset.fest = f ? h.id : '';
+  if (plate) plate.dataset.festIc = f ? f.ic : '';
+  if (bar) { bar.hidden = !f; bar.innerHTML = f ? `<span class="fest-ic" aria-hidden="true">${f.ic}</span><b>${esc(f.on(h.left))}</b><button class="fest-x" data-act="fest-off" aria-label="${T('Выключить праздничное оформление', 'Wyłącz świąteczny wygląd')}">×</button>` : ''; }
+  if (!fx) return;
+  const key = f ? h.id + LANG : '';
+  if (fx.dataset.k === key) return;
+  fx.dataset.k = key;
+  // крупный праздник — больше «снега», мелкий — несколько штук; без анимации — ничего
+  const n = !f || REDUCED ? 0 : h.tier === 'major' ? 16 : 7;
+  fx.innerHTML = Array.from({ length: n }, (_, i) => `<i style="left:${(i * 61 + 7) % 100}%;animation-delay:-${(i * 1.7) % 11}s;animation-duration:${9 + (i * 3) % 7}s;font-size:${12 + (i * 5) % 12}px">${f.fx[i % f.fx.length]}</i>`).join('');
+}
+
 function renderHome() {
-  const now = new Date(), mk = C.monthKey(now), [y, m] = mk.split('-');
-  const code = `M13-${teamMeta(DB.team).label}-${DB.group}-${m}${y.slice(2)}`;
-  $('plate-code').textContent = code;
+  const now = new Date(), mk = C.monthKey(now);
+  // склад — смена — группа — номер работника (его вписывают сами в профиле)
+  const pc = $('plate-code'), id = DB.profile.empId;
+  pc.textContent = `${whOf(DB.wh).name}-${teamMeta(DB.team).label}-${DB.group}-${id || 'ID?'}`;
+  if (id) { delete pc.dataset.act; pc.removeAttribute('role'); } else { pc.dataset.act = 'go'; pc.dataset.to = 'profile'; pc.setAttribute('role', 'button'); }
   $('plate-month').textContent = mLabel(mk);
   renderPlateCheck();
   renderIndirect();
-  const base = C.monthBonus(DB.entries, mk), absN = autoHours(mk).absences, pf = C.premiumFactor(absN), ind = indAmount(mk);
-  // На главной вся премия: пики с множителем обецности (без пропусков ×1,25) + Indirect.
-  countUp($('plate-bonus'), C.r2(base * pf + ind));
-  const indTxt = ind ? ` + Indirect ${money(ind)}` : '';
-  $('plate-cap').textContent = !base && !ind ? T('премия за пики и Indirect в этом месяце', 'premia za piki i Indirect w tym miesiącu')
-    : !base ? T(`премия Indirect за ${MONTHS[+mk.slice(5) - 1]}`, `premia Indirect za ${MONTHS[+mk.slice(5) - 1]}`)
-    : pf ? `${T('премия: пики', 'premia: piki')} ${money(base)} × ${fx(pf)}${indTxt}${absN ? T(`, пропусков ${absN}`, `, nieobecności ${absN}`) : T(', без пропусков', ', bez nieobecności')}`
-    : `${T('за пики премии нет', 'za piki premii brak')}: ${absN} ${P(absN, 'пропуск|пропуска|пропусков', 'nieobecność|nieobecności|nieobecności')}${indTxt} (${T('без них было бы', 'bez nich byłoby')} ${money(base * 1.25)} zł)`;
+  renderFest();
+  const base = C.monthBonus(DB.entries, mk), absN = autoHours(mk).absences, pf = C.premiumFactor(absN), ind = indAmount(mk), ct = ctAmount(mk);
+  // На главной вся премия: (пики + Indirect + Cross Training) × обецность (без пропусков ×1,25).
+  countUp($('plate-bonus'), C.r2((base + ind + ct) * pf));
+  $('plate-cap').textContent = !base && !ind && !ct ? T('премия за пики, Indirect и Cross Training в этом месяце', 'premia za piki, Indirect i Cross Training w tym miesiącu')
+    : pf ? `${T('премия', 'premia')}: ${premHow(base, ind, ct, pf)}${absN ? T(`, пропусков ${absN}`, `, nieobecności ${absN}`) : T(', без пропусков', ', bez nieobecności')}`
+    : `${T('премии нет', 'premii brak')}: ${absN} ${P(absN, 'пропуск|пропуска|пропусков', 'nieobecność|nieobecności|nieobecności')} (${T('без них было бы', 'bez nich byłoby')} ${money((base + ind + ct) * 1.25)} zł)`;
 
   const ns = nextShift(now), box = $('next-shift');
   if (!STATE.sched) box.innerHTML = `<div class="next-ic">📅</div><div><b>${T('График не загрузился', 'Grafik się nie wczytał')}</b><small>${T('Проверь интернет и открой приложение снова.', 'Sprawdź internet i otwórz aplikację ponownie.')}</small></div>`;
@@ -1052,7 +1116,7 @@ function monthVariable(mk) {
   const a = autoHours(mk);
   if (!a.has || !a.hours) return null;
   const inp = { month: mk, hours: a.hours, nightHours: a.night, ovt50: a.o50, ovt100: a.o100, ovtNight: a.oN, absences: a.absences };
-  const r = C.salary({ ...inp, rate: currentRate(), bonus: bonusFor(mk), indirect: (indirectFor(mk) || {}).amount || 0, dark: darkFor(), nightBasis: DB.profile.nightBasis });
+  const r = C.salary({ ...inp, rate: currentRate(), bonus: bonusFor(mk), indirect: indAmount(mk), cross: ctAmount(mk), dark: darkFor(), nightBasis: DB.profile.nightBasis });
   return { ...C.variableOf(r, inp), src: 'est' };
 }
 // Средняя доплата к часу отпуска: 3 месяца по дате выплаты (работа W-4…W-2).
@@ -1072,7 +1136,7 @@ const r2s = n => Math.round(n * 100) / 100;
 function salaryInput(inp) {
   const p = DB.profile, ys = youngFor(inp.month);
   return { ...inp, urlopVar: inp.urlopVar ?? urlopAuto(inp.month).perHour,
-    rate: currentRate(), bonus: bonusFor(inp.month), indirect: (indirectFor(inp.month) || {}).amount || 0, extra: p.extra, dark: darkFor(), ekw: p.ekw, deduct: p.deduct,
+    rate: currentRate(), bonus: bonusFor(inp.month), indirect: indAmount(inp.month), cross: ctAmount(inp.month), extra: p.extra, dark: darkFor(), ekw: p.ekw, deduct: p.deduct,
     ytd: inp.ytd ?? ytdAuto(inp.month),
     absences: inp.absences ?? autoHours(inp.month).absences,
     young: ys.status === 'yes' || ys.status === 'partial', kup: p.kup, pit2: p.pit2, ppk: p.ppk, nightBasis: p.nightBasis };
@@ -1100,8 +1164,9 @@ function renderWallet(fresh = true) {
   renderSlip(v, until, left, bonusChanged);
   renderWalletForm(v);
   renderBreakdown(v.res);
-  $('wallet-hist').innerHTML = DB.wallet.hist.length ? DB.wallet.hist.map(h => { const lv = h.slip ? slipLevel(h.month) : null; return `<${h.slip ? 'button data-act="slip-view" data-m="' + h.month + '"' : 'div'} class="whist"><div><b>${mLabel(h.month)}${lv ? ` <span class="oc-chip ${lv}">odcinek ${LV[lv].ic}</span>` : ''}</b><small>${T('брутто', 'brutto')} ${money(h.brutto)} zł, ${T('премия', 'premia')} ${money(h.bonus)} zł${h.calc ? `, ${T('трекер насчитал', 'tracker policzył')} ${money(h.calc.netto)}` : ''}</small>${lv ? slipShort(h.month) : ''}</div><div class="v">${money(h.netto)}<small>${T('zł на руки', 'zł na rękę')}</small></div></${h.slip ? 'button' : 'div'}>`; }).join('')
+  const histHtml = DB.wallet.hist.length ? DB.wallet.hist.map(h => { const lv = h.slip ? slipLevel(h.month) : null; return `<${h.slip ? 'button data-act="slip-view" data-m="' + h.month + '"' : 'div'} class="whist"><div><b>${mLabel(h.month)}${lv ? ` <span class="oc-chip ${lv}">odcinek ${LV[lv].ic}</span>` : ''}</b><small>${T('брутто', 'brutto')} ${money(h.brutto)} zł, ${T('премия', 'premia')} ${money(h.bonus)} zł${h.calc ? `, ${T('трекер насчитал', 'tracker policzył')} ${money(h.calc.netto)}` : ''}</small>${lv ? slipShort(h.month) : ''}</div><div class="v">${money(h.netto)}<small>${T('zł на руки', 'zł na rękę')}</small></div></${h.slip ? 'button' : 'div'}>`; }).join('')
     : `<div class="empty">${T('Здесь появятся прошлые месяцы. Расчёт переходит сюда 10-го числа.', 'Tu pojawią się poprzednie miesiące. Wyliczenie trafia tutaj 10. dnia miesiąca.')}</div>`;
+  $('wallet-histw').innerHTML = acc('hist', 0, T('Прошлые выплаты', 'Poprzednie wypłaty'), accSums(v).hist, `<div id="wallet-hist" class="list">${histHtml}</div>`, 'acc-plain');
   if (bonusChanged) toast(`${T('Премия обновлена', 'Premia zaktualizowana')}: ${money(v.res.parts.bonus)} zł`);
 }
 
@@ -1111,12 +1176,37 @@ function renderSlip(v, until, left, flash) {
     <div class="slip-top"><span>Wypłata ${T('за', 'za')} ${MONTHS[+v.W.slice(5) - 1]} ${v.W.slice(0, 4)}</span><span class="slip-due">${T('до', 'do')} ${ud}.${um}, ${left} ${P(left, 'день|дня|дней', 'dzień|dni|dni')}</span></div>
     <div class="slip-num"><span class="num" id="slip-netto" data-v="${STATE.slipV || 0}">0</span><small>zł</small></div>
     <div class="slip-sub">${v.dirty ? T('есть несохранённые правки, нажми «Обновить расчёт»', 'są niezapisane zmiany, naciśnij «Zaktualizuj wyliczenie»') : v.saved ? `${T('на руки, расчёт сохранён', 'na rękę, wyliczenie zapisane')} ${esc(fmtD((DB.wallet.cur.savedAt || '').slice(0, 10)))}` : T('черновик: проверь часы и нажми «Сохранить расчёт»', 'szkic: sprawdź godziny i naciśnij «Zapisz wyliczenie»')}</div>
-    <div class="slip-bonus${flash ? ' fresh' : ''}"><span>${T('Премия, брутто', 'Premia, brutto')}<br><small style="opacity:.75">${T('пики', 'piki')} ${money(v.res.bonusBase)} × ${fx(v.res.premiumFactor)} — ${absText(v.res.premiumFactor, salaryInput(v.inp).absences)}${v.res.indirect ? ` + Indirect ${money(v.res.indirect)}` : ''}</small></span><b>${money(v.res.parts.bonus)} zł</b></div>`;
+    <div class="slip-bonus${flash ? ' fresh' : ''}"><span>${T('Премия, брутто', 'Premia, brutto')}<br><small style="opacity:.75">${premHow(v.res.bonusBase, v.res.indirect, v.res.cross, v.res.premiumFactor)} — ${absText(v.res.premiumFactor, salaryInput(v.inp).absences)}</small></span><b>${money(v.res.parts.bonus)} zł</b></div>`;
   countUp($('slip-netto'), v.res.netto); STATE.slipV = v.res.netto;
 }
 
 const fx = f => f.toFixed(2).replace('.', ',');           // множитель премии: 1,25 / 0,80 / 0
 const absText = (f, n) => n ? `${n} ${P(n, 'пропуск|пропуска|пропусков', 'nieobecność|nieobecności|nieobecności')}${f ? '' : T(', премии нет', ', bez premii')}` : T('без пропусков +25%', 'bez nieobecności +25%');
+
+// ── раскрывающиеся разделы кошелька ──
+// Все разделы свёрнуты; в заголовке — суть одной строкой и стрелка (вниз —
+// свёрнут, вверх — открыт). Что открыто, помним между запусками.
+const ACC_KEYS = ['age', 'rate', 'hours', 'ovt', 'tax', 'break', 'hist'];
+const accOpen = k => DB.ui.open.includes(k);
+function acc(k, num, title, sub, body, cls = 'wstep') {
+  const on = accOpen(k);
+  return `<div class="card ${cls} acc${on ? ' open' : ''}" data-acc="${k}">
+    <button class="wstep-h acc-h" data-act="acc" data-k="${k}" aria-expanded="${on}">${num ? `<i>${num}</i>` : ''}<b>${title}</b><small id="acc-s-${k}">${sub}</small><span class="chev" aria-hidden="true"></span></button>
+    <div class="acc-b"><div class="acc-in">${body}</div></div></div>`;
+}
+function accSums(v, r = v.res) {
+  const p = DB.profile, ys = youngFor(v.W), i = v.inp, zh = T('ч', 'h');
+  return {
+    age: !p.birthOk ? T('не подтверждён', 'niepotwierdzony') : `${ys.age} ${T('лет', 'lat')}${ys.status === 'yes' ? ' · PIT 0%' : ''}`,
+    rate: `${money(currentRate())} ${T('zł/ч', 'zł/h')}`,
+    hours: `${h1(i.hours)} ${zh} · ${T('ночь', 'noc')} ${h1(i.nightHours)}${+i.urlopHours ? ` · urlop ${h1(i.urlopHours)}` : ''}`,
+    ovt: +i.ovt50 + +i.ovt100 ? `${h1(+i.ovt50 + +i.ovt100)} ${zh}` : T('нет', 'brak'),
+    tax: `KUP ${p.kup === 'commute' ? 300 : 250}${p.pit2 ? ' · PIT-2' : ''}${p.ppk ? ' · PPK' : ''}`,
+    break: `${T('брутто', 'brutto')} ${money(r.brutto)}`,
+    hist: DB.wallet.hist.length ? `${DB.wallet.hist.length} ${P(DB.wallet.hist.length, 'месяц|месяца|месяцев', 'miesiąc|miesiące|miesięcy')}` : T('пока пусто', 'na razie pusto'),
+  };
+}
+function accSumsLive(v, r) { const s = accSums(v, r); for (const [k, t] of Object.entries(s)) { const el = $('acc-s-' + k); if (el) el.textContent = t; } }
 
 function renderWalletForm(v) {
   const p = DB.profile, ys = youngFor(v.W), a = autoHours(v.W), i = v.inp;
@@ -1125,33 +1215,35 @@ function renderWalletForm(v) {
     : ys.status === 'partial' ? `<div class="age-ok p">${T(`В этом месяце тебе исполняется 26 (${fmtD(ys.b26)}). Ulga действует на выплаты до дня рождения — итог в pasku может отличаться.`, `W tym miesiącu kończysz 26 lat (${fmtD(ys.b26)}). Ulga obejmuje wypłaty do dnia urodzin — kwota w pasku może się różnić.`)}</div>`
     : `<div class="age-ok n"><b>${ys.age}</b> ${T('лет', 'lat')}: PIT 12%, kwota zmniejszająca ${p.pit2 ? '300 zł' : T('не применяется', 'nie jest stosowana')}.</div>`;
   const rateChip = (m, t) => `<button class="chip${p.rateMode === m ? ' on' : ''}" data-act="rate" data-v="${m}">${t}</button>`;
+  const sm = accSums(v);
   $('wallet-form').innerHTML = `
-    <div class="card wstep"><div class="wstep-h"><i>1</i><b>${T('Возраст', 'Wiek')}</b><small>${T('для налога PIT', 'dla podatku PIT')}</small></div>
+    ${acc('age', 1, T('Возраст', 'Wiek'), sm.age, `
       <label class="field"><span>${T('Дата рождения', 'Data urodzenia')}</span><input class="in" type="date" id="w-birth" value="${p.birth}" max="${C.iso(new Date())}" data-in="birth"></label>
       <label class="check" style="margin:12px 0 0"><input type="checkbox" id="w-birth-ok" data-act="birth-ok" ${p.birthOk ? 'checked' : ''} ${p.birth ? '' : 'disabled'}><span>${T('Подтверждаю, что дата рождения верна', 'Potwierdzam, że data urodzenia jest poprawna')}</span></label>
-      ${ageLine}${ys.status === 'yes' || ys.status === 'partial' ? ytdBlock(v) : ''}</div>
+      ${ageLine}${ys.status === 'yes' || ys.status === 'partial' ? ytdBlock(v) : ''}`)}
 
-    <div class="card wstep"><div class="wstep-h"><i>2</i><b>${T('Ставка в час', 'Stawka za godzinę')}</b><small>brutto</small></div>
+    ${acc('rate', 2, T('Ставка в час', 'Stawka za godzinę'), sm.rate, `
       <div class="chips">${rateChip('33.00', '33,00 AutoDoc')}${rateChip('31.40', T('31,40 мин.', '31,40 min.'))}${rateChip('35.00', '35,00')}${rateChip('own', T('Своя', 'Własna'))}</div>
-      ${p.rateMode === 'own' ? `<label class="field" style="margin-top:10px"><span>${T('Своя ставка, zł/ч', 'Własna stawka, zł/h')}</span><input class="in" type="number" inputmode="decimal" step="0.01" min="0" max="500" id="w-rate" value="${p.rate}" data-in="w"></label>` : ''}</div>
+      ${p.rateMode === 'own' ? `<label class="field" style="margin-top:10px"><span>${T('Своя ставка, zł/ч', 'Własna stawka, zł/h')}</span><input class="in" type="number" inputmode="decimal" step="0.01" min="0" max="500" id="w-rate" value="${p.rate}" data-in="w"></label>` : ''}`)}
 
-    <div class="card wstep"><div class="wstep-h"><i>3</i><b>${T('Часы за', 'Godziny za')} ${MONTHS[+v.W.slice(5) - 1]}</b></div>
+    ${acc('hours', 3, `${T('Часы за', 'Godziny za')} ${MONTHS[+v.W.slice(5) - 1]}`, sm.hours, `
       ${a.has ? `<div class="auto"><span>${T('По графику', 'Według grafiku')} ${esc(teamMeta(DB.team).label)} ${DB.group}: ${a.shifts} ${P(a.shifts, 'смена|смены|смен', 'zmiana|zmiany|zmian')}, ${h1(a.hours)} ${T('ч, ночных', 'h, nocnych')} ${h1(a.night)}</span><button class="link" data-act="w-auto">${T('Подставить', 'Wstaw')}</button></div>` : ''}
       <div class="grid3">
         <label class="field"><span>${T('Отработано', 'Przepracowano')}</span><input class="in" type="number" inputmode="decimal" step="0.5" min="0" id="w-hours" value="${i.hours}" data-in="w"></label>
         <label class="field"><span>${T('Из них ночью', 'W tym w nocy')}</span><input class="in" type="number" inputmode="decimal" step="0.5" min="0" id="w-night" value="${i.nightHours}" data-in="w"></label>
         <label class="field"><span>${T('Отпуск, ч', 'Urlop, h')}</span><input class="in" type="number" inputmode="decimal" step="1" min="0" id="w-urlop" value="${i.urlopHours}" data-in="w"></label>
       </div>
-      ${urlopBlock(v.W, i)}${absBlock(v)}</div>
+      ${urlopBlock(v.W, i)}${absBlock(v)}`)}
 
-    <div class="card wstep"><div class="wstep-h"><i>4</i><b>${T('Сверхурочные', 'Nadgodziny')}</b><small>${T('из календаря', 'z kalendarza')}: ${h1(a.o50 + a.o100)} ${T('ч', 'h')}</small></div>
+    ${acc('ovt', 4, T('Сверхурочные', 'Nadgodziny'), sm.ovt, `
+      <p class="hint" style="margin:0 0 8px">${T('В календаре отмечено', 'W kalendarzu zaznaczono')}: ${h1(a.o50 + a.o100)} ${T('ч', 'h')}</p>
       <div class="grid3">
         <label class="field"><span>+50%, ${T('ч', 'h')}</span><input class="in" type="number" inputmode="decimal" step="0.5" min="0" id="w-o50" value="${i.ovt50}" data-in="w"></label>
         <label class="field"><span>+100%, ${T('ч', 'h')}</span><input class="in" type="number" inputmode="decimal" step="0.5" min="0" id="w-o100" value="${i.ovt100}" data-in="w"></label>
         <label class="field"><span>${T('Из них ночью', 'W tym w nocy')}</span><input class="in" type="number" inputmode="decimal" step="0.5" min="0" id="w-on" value="${i.ovtNight}" data-in="w"></label>
-      </div></div>
+      </div>`)}
 
-    <div class="card wstep"><div class="wstep-h"><i>5</i><b>${T('Налоги и доплаты', 'Podatki i dodatki')}</b></div>
+    ${acc('tax', 5, T('Налоги и доплаты', 'Podatki i dodatki'), sm.tax, `
       <div class="field"><span>Koszty uzyskania przychodu</span><div class="chips"><button class="chip${p.kup === 'local' ? ' on' : ''}" data-act="kup" data-v="local">${T('250 zł, живу в Щецине', '250 zł, mieszkam w Szczecinie')}</button><button class="chip${p.kup === 'commute' ? ' on' : ''}" data-act="kup" data-v="commute">${T('300 zł, езжу из другого города', '300 zł, dojeżdżam z innego miasta')}</button></div></div>
       <div class="field" style="margin-top:10px"><span>${T('Ночная доплата 20%', 'Dodatek nocny 20%')}</span><div class="chips"><button class="chip${p.nightBasis === 'min' ? ' on' : ''}" data-act="nb" data-v="min">${T('от минималки', 'od minimalnej')}, ${money(C.salary({ month: v.W, rate: 0 }).minHourly)} ${T('zł/ч', 'zł/h')}</button><button class="chip${p.nightBasis === 'own' ? ' on' : ''}" data-act="nb" data-v="own">${T('от моей ставки', 'od mojej stawki')}</button></div></div>
       <label class="switch" style="margin-top:8px"><span><b>${T('PIT-2 подан', 'PIT-2 złożony')}</b><small>${T('минус 300 zł налога каждый месяц', 'minus 300 zł podatku co miesiąc')}</small></span><span class="tg"><input type="checkbox" data-act="pit2" ${p.pit2 ? 'checked' : ''}><i></i></span></label>
@@ -1163,8 +1255,7 @@ function renderWalletForm(v) {
         <label class="field"><span>${T('Удержания (benefit и т.п.)', 'Potrącenia (benefit itp.)')}</span><input class="in" type="number" inputmode="decimal" step="0.01" min="0" id="w-ded" value="${p.deduct || ''}" placeholder="0" data-in="w"></label>
       </div>
       <p class="hint" style="margin-top:6px">${T('Эквивалент (12,00 + 10,95 zł) идёт без налога прямо в «на руки». Удержания — например, карта Multisport, если она есть в pasku.', 'Ekwiwalent (12,00 + 10,95 zł) idzie bez podatku prosto do kwoty «na rękę». Potrącenia — np. karta Multisport, jeśli jest w pasku.')}</p>
-      <label class="field" style="margin-top:10px"><span>${T('Другие доплаты брутто, zł', 'Inne dodatki brutto, zł')}</span><input class="in" type="number" inputmode="decimal" step="0.01" min="0" id="w-extra" value="${p.extra || ''}" placeholder="0" data-in="w"></label>
-    </div>
+      <label class="field" style="margin-top:10px"><span>${T('Другие доплаты брутто, zł', 'Inne dodatki brutto, zł')}</span><input class="in" type="number" inputmode="decimal" step="0.01" min="0" id="w-extra" value="${p.extra || ''}" placeholder="0" data-in="w"></label>`)}
     <div class="save-row"><button class="btn btn-acc" data-act="w-save">${v.saved ? T('Обновить расчёт', 'Zaktualizuj wyliczenie') : T('Сохранить расчёт', 'Zapisz wyliczenie')}</button><button class="btn btn-ghost" data-act="w-reset" aria-label="${T('Сбросить к графику', 'Przywróć z grafiku')}">${T('Сбросить', 'Resetuj')}</button></div>`;
 }
 
@@ -1205,10 +1296,10 @@ function ytdBlock(v) {
 function renderBreakdown(r) {
   const row = (k, v, cls = '', sub = '') => v || cls ? `<tr class="${cls}"><td>${k}${sub ? `<small>${sub}</small>` : ''}</td><td>${cls === 'minus' ? '−' : ''}${money(v)}</td></tr>` : '';
   const zh = T('zł/ч', 'zł/h');
-  $('wallet-break').innerHTML = `<h2 class="sec">${T('Из чего складывается', 'Z czego się składa')}</h2><div class="card"><table class="tbl">
+  $('wallet-break').innerHTML = acc('break', 0, T('Из чего складывается', 'Z czego się składa'), `${T('брутто', 'brutto')} ${money(r.brutto)}`, `<table class="tbl">
     ${row(T('Основные часы', 'Godziny podstawowe'), r.parts.base, '', `${money(r.rate)} ${zh}`)}${row(T('Отпуск (urlop)', 'Urlop'), r.parts.urlop, '', r.urlopVar ? `${money(r.rate)} + ${money(r.urlopVar)} ${T('средних доплат', 'średnich dodatków')} = ${money(r.urlopRate)} ${zh}` : `${money(r.rate)} ${zh}`)}
     ${row(T('Ночная доплата', 'Dodatek nocny'), r.parts.night, '', `${money(r.nightRate)} ${T('zł за ночной час', 'zł za godzinę nocną')}`)}${row(T('Сверхурочные +50%', 'Nadgodziny +50%'), r.parts.ovt50)}${row(T('Сверхурочные +100%', 'Nadgodziny +100%'), r.parts.ovt100)}
-    ${r.parts.bonus ? row(T('Премия (zadaniowa)', 'Premia zadaniowa'), r.parts.bonus, '', [r.bonusBase ? `${T('пики', 'piki')} ${money(r.bonusBase)} × ${fx(r.premiumFactor)} ${T('за обецность', 'za obecność')}` : '', r.indirect ? `Indirect ${money(r.indirect)}` : ''].filter(Boolean).join(' + ')) : ''}${row('Dodatek DARK', r.parts.dark)}${row(T('Другие доплаты', 'Inne dodatki'), r.parts.extra)}
+    ${r.parts.bonus ? row(T('Премия (zadaniowa)', 'Premia zadaniowa'), r.parts.bonus, '', `${premHow(r.bonusBase, r.indirect, r.cross, r.premiumFactor)} ${T('за обецность', 'za obecność')}`) : ''}${row('Dodatek DARK', r.parts.dark)}${row(T('Другие доплаты', 'Inne dodatki'), r.parts.extra)}
     <tr class="tot"><td>${T('Брутто', 'Brutto')}</td><td>${money(r.brutto)}</td></tr>
     ${row(T('ZUS: пенсионный, рентовый, больничный', 'ZUS: emerytalne, rentowe, chorobowe'), r.zus, 'minus', T('13,71% от брутто', '13,71% od brutto'))}
     ${row('Składka zdrowotna', r.health, 'minus', T('9% от брутто без ZUS', '9% od brutto bez ZUS'))}
@@ -1216,8 +1307,8 @@ function renderBreakdown(r) {
     ${r.ppkEmp ? row('PPK', r.ppkEmp, 'minus', '2%') : ''}
     ${r.ekw ? `<tr><td>${T('Эквивалент: одежда и стирка', 'Ekwiwalent: odzież i pranie')}<small>${T('без налога', 'bez podatku')}</small></td><td>+${money(r.ekw)}</td></tr>` : ''}
     ${r.deduct ? row(T('Удержания', 'Potrącenia'), r.deduct, 'minus', T('benefit и т.п.', 'benefit itp.')) : ''}
-    <tr class="tot net"><td>${T('На руки', 'Na rękę')}</td><td>${money(r.netto)}</td></tr></table></div>
-    <p class="hint">${T('Ориентир по ставкам 2026 года. Точная сумма — в pasku płacowym.', 'Orientacyjnie według stawek na 2026 rok. Dokładna kwota — w pasku płacowym.')}</p>`;
+    <tr class="tot net"><td>${T('На руки', 'Na rękę')}</td><td>${money(r.netto)}</td></tr></table>
+    <p class="hint">${T('Ориентир по ставкам 2026 года. Точная сумма — в pasku płacowym.', 'Orientacyjnie według stawek na 2026 rok. Dokładna kwota — w pasku płacowym.')}</p>`, 'acc-plain');
 }
 
 function readWalletInputs() {
@@ -1239,6 +1330,7 @@ function walletLive() {
   const r = C.salary(salaryInput(inp));
   countUp($('slip-netto'), r.netto); STATE.slipV = r.netto;
   renderBreakdown(r);
+  accSumsLive({ W: inp.month, inp }, r);
 }
 
 // ═════════════════════ INDIRECT ═════════════════════
@@ -1248,6 +1340,17 @@ function walletLive() {
 // ставка Indirect за час по складу.
 const indirectFor = mk => DB.indirect.find(x => x.month === mk) || null;
 const indAmount = mk => (indirectFor(mk) || {}).amount || 0;
+// Cross Training — обучение на другой станции; платится как Indirect и так же
+// входит в премию под множитель обецности. Хранится только на телефоне.
+const crossFor = mk => DB.cross.find(x => x.month === mk) || null;
+const ctAmount = mk => (crossFor(mk) || {}).amount || 0;
+const addOnAmount = mk => indAmount(mk) + ctAmount(mk);
+// «(пики 400 + Indirect 450 + Cross Training 150) × 1,25» — откуда премия
+function premHow(base, ind, ct, pf) {
+  const xs = [base ? `${T('пики', 'piki')} ${money(base)}` : '', ind ? `Indirect ${money(ind)}` : '', ct ? `Cross Training ${money(ct)}` : ''].filter(Boolean);
+  if (!xs.length) return `${T('пики', 'piki')} 0 × ${fx(pf)}`;
+  return `${xs.length > 1 ? `(${xs.join(' + ')})` : xs[0]} × ${fx(pf)}`;
+}
 const indRate = x => x && x.hours > 0 ? C.r2(x.amount / x.hours) : 0;
 // Месяц по умолчанию: текущий, а до 10-го — прошлый (премию узнают из pasku).
 const indMonthDefault = () => C.walletMonth();
@@ -1272,49 +1375,56 @@ function indCommunity(mk) {
 
 function renderIndirect() {
   const el = $('ind-bar'); if (!el) return;
-  const mk = indMonthDefault(), mine = indirectFor(mk), com = indCommunity(mk);
-  el.innerHTML = `<span class="ind-ic" aria-hidden="true">${mine ? 'ID' : '＋'}</span>
-    <span class="ind-b"><b>Indirect${mine ? ` · ${MONTHS[+mk.slice(5) - 1]}` : ''}</b><small>${mine ? `${money(mine.amount)} zł · ${h1(mine.hours)} ${T('ч', 'h')} · ${money(indRate(mine))}/${T('ч', 'h')}` : T('добавь премию и часы на Indirect', 'dodaj premię i godziny na Indirect')}</small></span>
-    <span class="ind-r">${com ? `${money(com.rate)}<small>${T('zł/ч, склад', 'zł/h, magazyn')} · ${com.n}</small>` : `<small>${T('ставка склада<br>появится скоро', 'stawka magazynu<br>pojawi się wkrótce')}</small>`}</span>`;
+  const mk = indMonthDefault(), mine = indirectFor(mk), ct = crossFor(mk), com = indCommunity(mk);
+  const parts = [mine ? `Indirect ${money(mine.amount)}` : '', ct ? `Cross Training ${money(ct.amount)}` : ''].filter(Boolean);
+  el.innerHTML = `<span class="ind-ic" aria-hidden="true">${mine || ct ? 'ID' : '＋'}</span>
+    <span class="ind-b"><b>Indirect · Cross Training${parts.length ? ` · ${MONTHS[+mk.slice(5) - 1]}` : ''}</b><small>${parts.length ? `${parts.join(' · ')} zł` : T('добавь премию и часы на Indirect или Cross Training', 'dodaj premię i godziny na Indirect lub Cross Training')}</small></span>
+    <span class="ind-r">${com ? `${money(com.rate)}<small>${T('zł/ч Indirect, склад', 'zł/h Indirect, magazyn')} · ${com.n}</small>` : `<small>${T('ставка склада<br>появится скоро', 'stawka magazynu<br>pojawi się wkrótce')}</small>`}</span>`;
   loadIndStats();
 }
 
-function indSheet(mk) {
-  STATE.indMonth = mk;
-  const cur = indirectFor(mk), com = indCommunity(mk), opts = [C.addMonths(C.monthKey(new Date()), -1), C.monthKey(new Date())];
-  sheet(`<h3>${T('Премия Indirect', 'Premia Indirect')}</h3>
-    <p>${T('Для работы на процессах поддержки: Doki, Migracja, Odpady, Operator wózka, Problem Solver и др. Впиши сумму премии из pasku и сколько часов был на Indirect — трекер посчитает ставку за час и добавит премию в кошелёк.', 'Dla pracy na procesach wsparcia: Doki, Migracja, Odpady, Operator wózka, Problem Solver itd. Wpisz kwotę premii z paska i ile godzin byłeś na Indirect — tracker policzy stawkę za godzinę i doda premię do portfela.')}</p>
-    <div class="chips" style="margin:4px 0 12px">${opts.map(m => `<button class="chip${m === mk ? ' on' : ''}" data-act="ind-month" data-v="${m}">${cap(MONTHS[+m.slice(5) - 1])}${indirectFor(m) ? ' ✓' : ''}</button>`).join('')}</div>
+const IND_KIND = () => ({
+  ind: { list: 'indirect', name: 'Indirect', hint: T('Процессы поддержки: Doki, Migracja, Odpady, Operator wózka, Problem Solver и др.', 'Procesy wsparcia: Doki, Migracja, Odpady, Operator wózka, Problem Solver itd.'), hrs: T('Часов на Indirect', 'Godzin na Indirect') },
+  ct:  { list: 'cross', name: 'Cross Training', hint: T('Обучение на другой станции или процессе (Cross Training).', 'Szkolenie na innym stanowisku lub procesie (Cross Training).'), hrs: T('Часов на Cross Training', 'Godzin na Cross Training') },
+});
+const kindRec = (kind, mk) => kind === 'ct' ? crossFor(mk) : indirectFor(mk);
+function indSheet(mk, kind = STATE.indKind || 'ind') {
+  STATE.indMonth = mk; STATE.indKind = kind;
+  const K = IND_KIND()[kind], cur = kindRec(kind, mk), com = kind === 'ind' ? indCommunity(mk) : null, opts = [C.addMonths(C.monthKey(new Date()), -1), C.monthKey(new Date())];
+  sheet(`<h3>${T('Indirect и Cross Training', 'Indirect i Cross Training')}</h3>
+    <div class="seg ind-seg" role="tablist">${['ind', 'ct'].map(k => `<button class="seg-b${k === kind ? ' on' : ''}" role="tab" aria-selected="${k === kind}" data-act="ind-kind" data-v="${k}">${IND_KIND()[k].name}${kindRec(k, mk) ? ' ✓' : ''}</button>`).join('')}</div>
+    <p>${K.hint} ${T('Впиши сумму премии из pasku и часы. Премия сложится с пиками и вместе с ними умножится на обецность: без пропусков ×1,25, с одним ×0,80.', 'Wpisz kwotę premii z paska i godziny. Premia doda się do pików i razem z nimi pomnoży przez obecność: bez nieobecności ×1,25, z jedną ×0,80.')}</p>
+    <div class="chips" style="margin:4px 0 12px">${opts.map(m => `<button class="chip${m === mk ? ' on' : ''}" data-act="ind-month" data-v="${m}">${cap(MONTHS[+m.slice(5) - 1])}${kindRec(kind, m) ? ' ✓' : ''}</button>`).join('')}</div>
     <div class="grid2">
-      <label class="field"><span>${T('Премия, zł брутто', 'Premia, zł brutto')}</span><input class="in" type="number" inputmode="decimal" step="0.01" min="0" max="20000" id="ind-a" value="${cur ? cur.amount : ''}" placeholder="850" data-in="ind"></label>
-      <label class="field"><span>${T('Часов на Indirect', 'Godzin na Indirect')}</span><input class="in" type="number" inputmode="decimal" step="0.5" min="0" max="400" id="ind-h" value="${cur ? cur.hours : ''}" placeholder="96" data-in="ind"></label>
+      <label class="field"><span>${T('Премия, zł брутто', 'Premia, zł brutto')}</span><input class="in" type="number" inputmode="decimal" step="0.01" min="0" max="20000" id="ind-a" value="${cur ? cur.amount : ''}" placeholder="${kind === 'ct' ? '200' : '850'}" data-in="ind"></label>
+      <label class="field"><span>${K.hrs}</span><input class="in" type="number" inputmode="decimal" step="0.5" min="0" max="400" id="ind-h" value="${cur ? cur.hours : ''}" placeholder="${kind === 'ct' ? '16' : '96'}" data-in="ind"></label>
     </div>
     <div class="ind-prev" id="ind-prev"></div>
-    <p class="hint">${T('Сумма и часы без имени попадут в общую статистику — так считается средняя ставка Indirect за час по складу', 'Kwota i godziny bez imienia trafią do wspólnej statystyki — tak liczy się średnia stawka Indirect za godzinę na magazynie')}${com ? `: ${T('сейчас', 'teraz')} ${money(com.rate)} ${T('zł/ч у', 'zł/h u')} ${com.n} ${P(com.n, 'человека|человек|человек', 'osoby|osób|osób')} (${MONTHS[+com.month.slice(5) - 1]})` : ''}.</p>
-    <div class="stack"><button class="btn btn-acc btn-wide" data-act="ind-save">${T('Сохранить', 'Zapisz')}</button>
+    <p class="hint">${kind === 'ind' ? `${T('Сумма и часы без имени попадут в общую статистику — так считается средняя ставка Indirect за час по складу', 'Kwota i godziny bez imienia trafią do wspólnej statystyki — tak liczy się średnia stawka Indirect za godzinę na magazynie')}${com ? `: ${T('сейчас', 'teraz')} ${money(com.rate)} ${T('zł/ч у', 'zł/h u')} ${com.n} ${P(com.n, 'человека|человек|человек', 'osoby|osób|osób')} (${MONTHS[+com.month.slice(5) - 1]})` : ''}.` : T('Cross Training хранится только на этом телефоне.', 'Cross Training jest zapisany tylko w tym telefonie.')}</p>
+    <div class="stack"><button class="btn btn-acc btn-wide" data-act="ind-save">${T('Сохранить', 'Zapisz')} ${K.name}</button>
     ${cur ? `<button class="btn btn-ghost btn-wide" data-act="ind-del">${T('Удалить за этот месяц', 'Usuń za ten miesiąc')}</button>` : `<button class="btn btn-ghost btn-wide" data-act="sheet-close">${T('Отмена', 'Anuluj')}</button>`}</div>`);
   indPreview();
 }
 function indPreview() {
   const box = $('ind-prev'); if (!box) return;
   const a = Number(String($('ind-a').value).replace(',', '.')) || 0, h = Number(String($('ind-h').value).replace(',', '.')) || 0;
-  const com = indCommunity(STATE.indMonth);
+  const com = STATE.indKind === 'ind' ? indCommunity(STATE.indMonth) : null;
   if (!(a > 0 && h > 0)) { box.innerHTML = ''; return; }
-  const r = C.r2(a / h), d = com ? C.r2(r - com.rate) : 0;
-  box.innerHTML = `<div><span>${T('Твоя ставка', 'Twoja stawka')}</span><b>${money(r)} ${T('zł/ч', 'zł/h')}</b></div>${com ? `<div><span>${T('Склад в среднем', 'Średnia magazynu')}</span><b>${money(com.rate)} ${T('zł/ч', 'zł/h')}</b></div><div><span>${T('Разница', 'Różnica')}</span><b class="${d >= 0 ? 'up' : 'down'}">${d >= 0 ? '+' : '−'}${money(Math.abs(d))}</b></div>` : ''}`;
+  const r = C.r2(a / h), d = com ? C.r2(r - com.rate) : 0, pf = C.premiumFactor(autoHours(STATE.indMonth).absences);
+  box.innerHTML = `<div><span>${T('Твоя ставка', 'Twoja stawka')}</span><b>${money(r)} ${T('zł/ч', 'zł/h')}</b></div>${com ? `<div><span>${T('Склад в среднем', 'Średnia magazynu')}</span><b>${money(com.rate)} ${T('zł/ч', 'zł/h')}</b></div><div><span>${T('Разница', 'Różnica')}</span><b class="${d >= 0 ? 'up' : 'down'}">${d >= 0 ? '+' : '−'}${money(Math.abs(d))}</b></div>` : ''}<div><span>${T('В премию', 'Do premii')} × ${fx(pf)}</span><b>${money(a * pf)} zł</b></div>`;
 }
 function indSave(del) {
-  const mk = STATE.indMonth, num = id => Number(String($(id)?.value || '').replace(',', '.')) || 0;
+  const mk = STATE.indMonth, kind = STATE.indKind || 'ind', K = IND_KIND()[kind], num = id => Number(String($(id)?.value || '').replace(',', '.')) || 0;
   const amount = del ? 0 : Math.min(20000, Math.max(0, num('ind-a'))), hours = del ? 0 : Math.min(400, Math.max(0, num('ind-h')));
   if (!del && !(amount > 0 && hours > 0)) { haptic.err(); toast(T('Впиши сумму и часы', 'Wpisz kwotę i godziny')); return; }
   if (!del && amount / hours > 80) { haptic.err(); toast(T('Больше 80 zł за час — проверь сумму и часы', 'Ponad 80 zł za godzinę — sprawdź kwotę i godziny')); return; }
-  DB.indirect = DB.indirect.filter(x => x.month !== mk);
-  if (!del) DB.indirect.push({ month: mk, amount: C.r2(amount), hours: Math.round(hours * 10) / 10, at: new Date().toISOString() });
-  DB.indirect.sort((a, b) => (a.month < b.month ? -1 : 1)); DB.indirect = DB.indirect.slice(-24);
+  let list = DB[K.list].filter(x => x.month !== mk);
+  if (!del) list.push({ month: mk, amount: C.r2(amount), hours: Math.round(hours * 10) / 10, at: new Date().toISOString() });
+  DB[K.list] = list.sort((a, b) => (a.month < b.month ? -1 : 1)).slice(-24);
   save(); haptic.ok(); closeSheet();
-  if (STATE.verified) api('indirect', { month: mk, amount: del ? 0 : amount, hours: del ? 0 : hours }).then(() => loadIndStats(true)).catch(() => {});
+  if (kind === 'ind' && STATE.verified) api('indirect', { month: mk, amount: del ? 0 : amount, hours: del ? 0 : hours }).then(() => loadIndStats(true)).catch(() => {});
   pushRank(); renderHome();
-  toast(del ? T('Indirect за месяц удалён', 'Indirect za miesiąc usunięty') : `Indirect: ${money(amount)} zł, ${money(C.r2(amount / hours))} ${T('zł/ч — добавлено в кошелёк', 'zł/h — dodano do portfela')}`);
+  toast(del ? `${K.name}: ${T('за месяц удалено', 'za miesiąc usunięto')}` : `${K.name}: ${money(amount)} zł, ${money(C.r2(amount / hours))} ${T('zł/ч — добавлено в премию', 'zł/h — dodano do premii')}`);
   renderIndirect();
 }
 
@@ -1341,9 +1451,9 @@ function trackerNetto(mk) {
   return autoHours(mk).has ? C.salary(salaryInput(autoInp(mk))).netto : 0;
 }
 function slipCtx(mk) {
-  const a = autoHours(mk), base = bonusFor(mk), pf = C.premiumFactor(a.absences), ys = youngFor(mk), ind = indAmount(mk);
+  const a = autoHours(mk), base = bonusFor(mk), pf = C.premiumFactor(a.absences), ys = youngFor(mk), ind = indAmount(mk), ct = ctAmount(mk);
   return { young: ys.status === 'yes' || ys.status === 'partial' ? true : ys.status === 'no' ? false : null, team: DB.team,
-    tracker: { bonusBase: C.r2(base), bonus: C.r2(base * pf + ind), pf, indirect: ind, has: a.has, hours: a.hours, urlopHours: a.urlop, netto: trackerNetto(mk) } };
+    tracker: { bonusBase: C.r2(base), bonus: C.r2((base + ind + ct) * pf), pf, indirect: ind, cross: ct, has: a.has, hours: a.hours, urlopHours: a.urlop, netto: trackerNetto(mk) } };
 }
 const slipResultOf = mk => { const ss = slipsOf(mk); return ss.length ? C.slipCheck(ss, slipCtx(mk)) : null; };
 const slipLevel = mk => (slipResultOf(mk) || {}).level || null;
@@ -1517,7 +1627,7 @@ async function slipUpload(file) {
 // Таблица Uli Bonus (лист W1…W6) против записей трекера за тот же период.
 // Станции, которые уже записаны, не трогаем — только показываем разницу.
 // Станции без записей дописываем итогами таблицы, разложив по сменам периода.
-const sv = { from: '', to: '', rows: {}, inc: '', ind: '', sum: '', more: false, busy: false, err: '', photo: null, paste: false };
+const sv = { from: '', to: '', rows: {}, inc: '', ind: '', ct: '', sum: '', more: false, busy: false, err: '', photo: null, paste: false };
 const SV_MAIN = 6;                                   // первые строки таблицы видны сразу
 const hms = h => { const s = Math.round((+h || 0) * 3600); return `${Math.floor(s / 3600)}:${String(Math.floor(s / 60) % 60).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`; };
 const hm = h => hms(h).slice(0, -3);
@@ -1589,7 +1699,7 @@ function renderStats() {
     </div>
     <h2 class="sec">${T('Frekwencja и итог', 'Frekwencja i suma')}</h2>
     <div class="card"><div class="grid3">
-      ${num('inc', 'Suma incydentów', '0')}${num('ind', 'Premia indirect', '0,00')}${num('sum', 'Suma Premii', '0,00')}
+      ${num('inc', 'Suma incydentów', '0')}${num('ind', 'Premia indirect', '0,00')}${num('ct', 'Cross Training', '0,00')}${num('sum', 'Suma Premii', '0,00')}
     </div><p class="hint">${T('Mnożnik frekwencji трекер считает сам: 0 инцидентов — ×1,25, 1 — ×0,8, 2 и больше — премии нет.', 'Mnożnik frekwencji tracker liczy sam: 0 incydentów — ×1,25, 1 — ×0,8, 2 i więcej — brak premii.')}</p></div>
     <div id="sv-res"></div>`;
   renderSvRes();
@@ -1620,9 +1730,10 @@ function renderSvRes() {
   };
   // Итог: пики по регламенту × множитель + Indirect — так считает трекер.
   const base = C.r2(sheet.reduce((s, r) => s + C.r2(r.c.bonus), 0)), bSum = sheet.every(r => r.b !== null) ? C.r2(sheet.reduce((s, r) => s + r.b, 0)) : null;
-  const inc = C.parseNum(sv.inc), ind = C.parseNum(sv.ind) || 0, sum = C.parseNum(sv.sum);
+  const inc = C.parseNum(sv.inc), ind = C.parseNum(sv.ind) || 0, ct = C.parseNum(sv.ct) || 0, sum = C.parseNum(sv.sum);
   const pf = inc === null ? null : C.premiumFactor(inc), absT = autoHours(per.mk).absences;
-  const total = pf === null ? null : C.r2(base * pf + ind);
+  // как в Uli Bonus: (пики + Indirect + Cross Training) × Mnożnik frekwencji
+  const total = pf === null ? null : C.r2((base + ind + ct) * pf);
   const tBase = C.r2(res.filter(r => r.t).reduce((s, r) => s + r.t.bonus, 0));
   const fxs = v => String(v).replace('.', ',');
   el.innerHTML = `
@@ -1635,9 +1746,9 @@ function renderSvRes() {
       ${pf === null ? `<p class="hint">${T('Впиши Suma incydentów — посчитаю итог с множителем.', 'Wpisz Suma incydentów — policzę sumę z mnożnikiem.')}</p>` : `
       <div class="sv-kv"><span>${T('Инцидентов', 'Incydentów')}: ${inc} → Mnożnik</span><b>×${fxs(pf)}</b></div>
       ${inc !== absT ? `<div class="oc-err sv-note warn">${T(`В трекере за ${MONTHS[+per.mk.slice(5) - 1]} отмечено пропусков: ${absT} (×${fxs(C.premiumFactor(absT))}). Отметь пропуск в календаре, чтобы премия на главной совпала с таблицей.`, `W trackerze za ${MONTHS[+per.mk.slice(5) - 1]} zaznaczono nieobecności: ${absT} (×${fxs(C.premiumFactor(absT))}). Zaznacz nieobecność w kalendarzu, żeby premia na głównej zgadzała się z tabelą.`)}</div>` : ''}
-      <div class="sv-kv big"><span>${T('Итог', 'Suma')}: ${money(base)} × ${fxs(pf)}${ind ? ` + Indirect ${money(ind)}` : ''}</span><b>${money(total)} zł</b></div>
+      <div class="sv-kv big"><span>${T('Итог', 'Suma')}: ${premHow(base, ind, ct, pf)}</span><b>${money(total)} zł</b></div>
       ${sum !== null ? Math.abs(sum - total) < 0.015 ? `<p class="hint">Suma Premii ${T('в таблице', 'w tabeli')} ${money(sum)} zł ✓</p>`
-        : `<div class="oc-err sv-note">Suma Premii ${T('в таблице', 'w tabeli')}: <b>${money(sum)} zł</b>, ${T('трекер', 'tracker')}: <b>${money(total)} zł</b>.${svWhy(sum, base, bSum, ind, pf).map(x => `<span class="sv-why">• ${x}</span>`).join('')}</div>` : ''}`}
+        : `<div class="oc-err sv-note">Suma Premii ${T('в таблице', 'w tabeli')}: <b>${money(sum)} zł</b>, ${T('трекер', 'tracker')}: <b>${money(total)} zł</b>.${svWhy(sum, base, bSum, ind + ct, pf).map(x => `<span class="sv-why">• ${x}</span>`).join('')}</div>` : ''}`}
     </div>
     ${add.length ? `<div class="card sv-act"><p>${T(`Не записаны в трекере: <b>${add.map(r => esc(svName(r.st))).join(', ')}</b>. Допишу итоги таблицы, разложив по сменам ${per2} по графику — куски до 8 ч, в самые свободные дни. Записанные станции не трогаю.`, `Brak w trackerze: <b>${add.map(r => esc(svName(r.st))).join(', ')}</b>. Dopiszę sumy z tabeli, rozkładając na zmiany ${per2} według grafiku — po maks. 8 h, w najluźniejsze dni. Zapisanych stanowisk nie ruszam.`)}</p>
       <button class="btn btn-acc btn-wide" data-act="sv-add">${T('Дописать', 'Dopisz')} ${add.length} ${P(add.length, 'станцию|станции|станций', 'stanowisko|stanowiska|stanowisk')}</button></div>`
@@ -1646,11 +1757,12 @@ function renderSvRes() {
 }
 // Почему Suma Premii таблицы не равна итогу трекера: премия по станциям
 // (норма в таблице) и множитель, который таблица применяет и к Indirect.
-function svWhy(sum, base, bSum, ind, pf) {
-  const why = [], fxs = v => String(v).replace('.', ','), b0 = bSum ?? base, eq = (a, b) => Math.abs(a - b) < 0.015;
+// Почему Suma Premii таблицы не равна итогу трекера: премия по станциям
+// (норма в таблице) или пропуски / Indirect / Cross Training вписаны не те.
+function svWhy(sum, base, bSum, add, pf) {
+  const why = [], b0 = bSum ?? base, eq = (a, b) => Math.abs(a - b) < 0.015;
   if (bSum !== null && !eq(bSum, base)) why.push(T(`премия по станциям: в таблице ${money(bSum)}, по регламенту ${money(base)} (${base > bSum ? '+' : '−'}${money(Math.abs(base - bSum))}) — см. станции выше`, `premia za stanowiska: w tabeli ${money(bSum)}, wg regulaminu ${money(base)} (${base > bSum ? '+' : '−'}${money(Math.abs(base - bSum))}) — patrz wyżej`));
-  if (ind && pf !== 1 && eq(sum, (b0 + ind) * pf)) why.push(T(`таблица умножает на ×${fxs(pf)} и Indirect: (${money(b0)} + ${money(ind)}) × ${fxs(pf)} = ${money(sum)}. Трекер множитель к Indirect не применяет`, `tabela mnoży przez ×${fxs(pf)} także Indirect: (${money(b0)} + ${money(ind)}) × ${fxs(pf)} = ${money(sum)}. Tracker nie stosuje mnożnika do Indirect`));
-  else if (!eq(sum, b0 * pf + ind)) why.push(T('итог не сходится ни одним способом — проверь Suma incydentów и Indirect', 'suma nie zgadza się żadnym sposobem — sprawdź Suma incydentów i Indirect'));
+  if (!eq(sum, (b0 + add) * pf)) why.push(T('с премией таблицы по станциям тоже не сходится — проверь Suma incydentów, Indirect и Cross Training', 'z premią tabeli za stanowiska też się nie zgadza — sprawdź Suma incydentów, Indirect i Cross Training'));
   return why;
 }
 function svUndoBtn() {
@@ -1661,7 +1773,7 @@ function svInput(el) {
   if (el.dataset.k) sv[el.dataset.k] = el.value.trim();
   else { const r = sv.rows[el.dataset.st] = sv.rows[el.dataset.st] || {}; r[el.dataset.f] = el.value.trim(); }
   const f = el.dataset.f, v = el.value.trim();
-  el.classList.toggle('bad', !!v && (f === 'h' ? C.parseDur(v) === null && !/^\d{1,3}(:\d{0,2}){0,2}$|^\d{1,3}[.,]$/.test(v) : (f === 'p' || f === 'b' || ['inc', 'ind', 'sum'].includes(el.dataset.k)) && C.parseNum(v) === null && !/^\d[\d\s]*[.,]?$/.test(v)));
+  el.classList.toggle('bad', !!v && (f === 'h' ? C.parseDur(v) === null && !/^\d{1,3}(:\d{0,2}){0,2}$|^\d{1,3}[.,]$/.test(v) : (f === 'p' || f === 'b' || ['inc', 'ind', 'ct', 'sum'].includes(el.dataset.k)) && C.parseNum(v) === null && !/^\d[\d\s]*[.,]?$/.test(v)));
   renderSvRes();
 }
 function svPaste(el, e) {
@@ -1672,6 +1784,7 @@ function svPaste(el, e) {
   if (r.to) sv.to = r.to;
   if (r.incidents !== null) sv.inc = String(r.incidents);
   if (r.indirect !== null) sv.ind = money(r.indirect).replace(/\s/g, '');
+  if (r.cross !== null) sv.ct = money(r.cross).replace(/\s/g, '');
   if (r.total !== null) sv.sum = money(r.total).replace(/\s/g, '');
   if (C.SHEET_ST.slice(SV_MAIN).some(([st]) => r.rows[st])) sv.more = true;
   haptic.ok(); renderStats();
@@ -1745,6 +1858,7 @@ async function svPhoto(file) {
     if (r.to) sv.to = r.to;
     if (r.incidents !== null) sv.inc = String(r.incidents);
     if (r.indirect !== null) sv.ind = money(r.indirect).replace(/\s/g, '');
+    if (r.cross !== null) sv.ct = money(r.cross).replace(/\s/g, '');
     if (r.total !== null) sv.sum = money(r.total).replace(/\s/g, '');
     if (C.SHEET_ST.slice(SV_MAIN).some(([st]) => sv.rows[st])) sv.more = true;
     const name = st => C.SHEET_ST.find(x => x[0] === st)[1];
@@ -1801,17 +1915,53 @@ async function renderRating() {
   try {
     const q = cols => fetch(`${CFG.SB_URL}/rest/v1/leaderboard?month=eq.${m}&order=bonus.desc&limit=100&select=${cols}`,
       { headers: { apikey: CFG.SB_KEY, Authorization: 'Bearer ' + CFG.SB_KEY } });
-    let r = await q('pub,name,emoji,bonus,peaks,shifts,ppc,team,grp');
-    if (r.status === 400 || r.status === 401) r = await q('pub,name,emoji,bonus,peaks,shifts,ppc');   // база ещё без колонок смены
+    let r = await q('pub,name,emoji,bonus,peaks,shifts,ppc,team,grp,st');
+    if (r.status === 400 || r.status === 401) r = await q('pub,name,emoji,bonus,peaks,shifts,ppc,team,grp');   // база ещё без станций
+    if (r.status === 400 || r.status === 401) r = await q('pub,name,emoji,bonus,peaks,shifts,ppc');            // и без колонок смены
     if (!r.ok) throw 0;
     const rows = await r.json();
     if (!rows.length) { wrap.innerHTML = `<div class="empty"><b>${T('Пока никого', 'Na razie nikogo')}</b>${T('Запиши смену — и окажешься в таблице.', 'Zapisz zmianę — i trafisz do tabeli.')}</div>`; return; }
     const medal = ['🥇', '🥈', '🥉'];
-    wrap.innerHTML = rows.map((x, i) => { const me = !!STATE.pub && x.pub === STATE.pub; return `
-      <div class="strow${me ? ' me-row' : ''}"><span class="rk">${i < 3 ? medal[i] : i + 1}</span>
-        <span class="strow-b"><span class="rk-name"><b>${esc(x.emoji || '👷')} ${esc(x.name || T('Аноним', 'Anonim'))}${me ? T(' (ты)', ' (ty)') : ''}</b>${teamTag(x.team, x.grp)}</span><small>${int(x.peaks)} ${T('шт', 'szt.')}, ${int(x.shifts)} ${P(+x.shifts || 0, 'смена|смены|смен', 'zmiana|zmiany|zmian')}, ${T('темп', 'tempo')} ${h1(x.ppc)}</small></span>
-        <span class="strow-r">${money(x.bonus)}<small>zł</small></span></div>`; }).join('');
+    STATE.rankRows = rows;
+    wrap.innerHTML = rows.map((x, i) => { const me = !!STATE.pub && x.pub === STATE.pub, ro = roleOf(x.st); return `
+      <button class="strow rk-row${me ? ' me-row' : ''}" data-act="rank-who" data-i="${i}"><span class="rk">${i < 3 ? medal[i] : i + 1}</span>
+        <span class="strow-b"><span class="rk-name"><b>${esc(x.emoji || '👷')} ${esc(x.name || T('Аноним', 'Anonim'))}${me ? T(' (ты)', ' (ty)') : ''}</b>${teamTag(x.team, x.grp)}</span>${ro ? `<span class="rk-role">${ro.ic} ${ro.name} · ${ro.st.map(k => C.ST[k].name).join(', ')}</span>` : ''}<small>${int(x.peaks)} ${T('шт', 'szt.')}, ${int(x.shifts)} ${P(+x.shifts || 0, 'смена|смены|смен', 'zmiana|zmiany|zmian')}, ${T('темп', 'tempo')} ${h1(x.ppc)}</small></span>
+        <span class="strow-r">${money(x.bonus)}<small>zł</small></span></button>`; }).join('');
   } catch { wrap.innerHTML = `<div class="empty"><b>${T('Нет связи с базой', 'Brak połączenia z bazą')}</b>${T('Проверь интернет и открой раздел снова.', 'Sprawdź internet i otwórz sekcję ponownie.')}</div>`; }
+}
+
+// Роль по записям: где больше часов, тот и есть. Не полное название станции,
+// а общее слово: OS, AT (PA), SIO — упаковщик; Consolidation place (PLC), OS PLC —
+// плейсер; Picking (PC, PI) — пикер; приёмка и загрузка — отдельно.
+const ROLES = () => [
+  { id: 'pack', ic: '📦', name: T('Упаковщик', 'Pakowacz'), st: ['os', 'pa', 'sio'] },
+  { id: 'place', ic: '🗄', name: T('Плейсер', 'Placer'), st: ['plc', 'op'] },
+  { id: 'pick', ic: '🛒', name: T('Пикер', 'Picker'), st: ['pc', 'pi'] },
+  { id: 'recv', ic: '📥', name: T('Приёмка', 'Przyjęcie'), st: ['hr', 'dp', 'rod', 'pod'] },
+  { id: 'load', ic: '🚛', name: T('Загрузка', 'Załadunek'), st: ['zk'] },
+];
+function roleOf(st) {
+  if (!st || typeof st !== 'object') return null;
+  const hrs = k => +(st[k] && st[k].h) || 0;
+  const best = ROLES().map(r => ({ ...r, h: r.st.reduce((s, k) => s + hrs(k), 0) })).sort((a, b) => b.h - a.h)[0];
+  if (!best || !(best.h > 0)) return null;
+  return { ...best, st: best.st.filter(k => hrs(k) > 0).sort((a, b) => hrs(b) - hrs(a)).slice(0, 2) };
+}
+// Окно человека: по станциям — доля часов и темп; штуки примерно (до сотен),
+// премию по станциям не показываем — видно, кто как работает, но не всё.
+function rankWho(x) {
+  const st = x.st && typeof x.st === 'object' ? x.st : null, ro = roleOf(st);
+  const rows = st ? Object.entries(st).filter(([k, v]) => C.ST[k] && v && v.h > 0).sort((a, b) => b[1].h - a[1].h) : [];
+  const H = rows.reduce((s, [, v]) => s + v.h, 0) || 1, about = n => n < 100 ? T('до 100', 'do 100') : `~${int(Math.round(n / 100) * 100)}`;
+  sheet(`<div class="who-h"><span class="who-av">${esc(x.emoji || '👷')}</span><div><h3>${esc(x.name || T('Аноним', 'Anonim'))}</h3>
+      <small>${ro ? `${ro.ic} ${ro.name}` : T('роль пока не видна', 'rola jeszcze niewidoczna')}${x.team ? ` · ${esc(teamMeta(x.team).label)}${x.grp ? ' ' + esc(x.grp) : ''}` : ''}</small></div></div>
+    ${rows.length ? `<div class="who-st">${rows.map(([k, v]) => `<div class="who-r"><span class="st-tag" style="background:${C.ST[k].col}">${C.ST[k].name}</span>
+        <div class="who-b"><div class="who-l"><b>${esc(C.ST[k].full)}</b><span>${T('темп', 'tempo')} <b>${h1(v.p / v.h)}</b>/${T('ч', 'h')}</span></div>
+        <div class="who-bar"><i style="width:${Math.max(4, Math.round(v.h / H * 100))}%"></i></div>
+        <small>${Math.round(v.h / H * 100)}% ${T('времени', 'czasu')} · ${about(v.p)} ${T('шт', 'szt.')} · ${T('норма', 'norma')} ${C.ST[k].norm}</small></div></div>`).join('')}</div>
+      <p class="hint">${T('Видно не всё: штуки округлены до сотен, премия по станциям скрыта.', 'Nie widać wszystkiego: sztuki zaokrąglone do setek, premia za stanowiska ukryta.')}</p>`
+      : `<p>${T('Человек ещё не обновил трекер — станции появятся, когда он откроет приложение.', 'Ta osoba jeszcze nie zaktualizowała trackera — stanowiska pojawią się, gdy otworzy aplikację.')}</p>`}
+    <div class="stack"><button class="btn btn-ghost btn-wide" data-act="sheet-close">${T('Закрыть', 'Zamknij')}</button></div>`);
 }
 
 // Маленький бейдж смены в рейтинге: точка цвета смены + «DARK A». Не переносится,
@@ -1831,7 +1981,7 @@ function monthStats(mk) {
   const urlopMarked = Object.keys(DB.urlop[mk] || {}).length;
   const live = DB.entries.some(e => e.shiftDate.slice(0, 7) === mk);
   const snap = live ? C.monthSnapshot(DB.entries, mk) : DB.archive[mk] || null;
-  const base = snap ? snap.bonus : 0, pf = C.premiumFactor(a.absences), ind = indAmount(mk);
+  const base = snap ? snap.bonus : 0, pf = C.premiumFactor(a.absences), ind = indAmount(mk), ct = ctAmount(mk);
   const ov = DB.ovt.filter(o => o.date.slice(0, 7) === mk);
   // Вся сумма за месяц: сохранённый расчёт кошелька, иначе расчёт по графику и отметкам
   const saved = DB.wallet.hist.find(h => h.month === mk);
@@ -1846,7 +1996,7 @@ function monthStats(mk) {
     urlopDays: p ? urlopDays : urlopMarked, urlopHours: a.urlop, absences: a.absences,
     holidays: p ? Object.keys(p.holidays).length : 0,
     ovtHours: ov.reduce((s, o) => s + o.hours, 0), ovt50: a.o50, ovt100: a.o100,
-    peaks: snap ? snap.peaks : 0, ppc: snap ? snap.ppc : 0, base, pf, ind, premium: C.r2(base * pf + ind), pay };
+    peaks: snap ? snap.peaks : 0, ppc: snap ? snap.ppc : 0, base, pf, ind, ct, premium: C.r2((base + ind + ct) * pf), pay };
 }
 
 function renderArchive() {
@@ -1869,7 +2019,7 @@ function renderArchive() {
         ${cell('🌙', T('Ночных', 'Nocnych'), t.night ? `${h1(t.night)} ${hU}` : '—')}
         ${cell('🎉', T('Праздники', 'Święta'), t.holidays ? `${t.holidays}` : '—')}
         ${cell('📦', T('Пики', 'Piki'), t.peaks ? int(t.peaks) : '—', t.peaks ? `${T('темп', 'tempo')} ${h1(t.ppc)}` : '')}
-        ${cell('⭐', T('Премия', 'Premia'), t.premium ? money(t.premium) : '—', [t.base ? `${T('пики', 'piki')} ${money(t.base)} × ${fx(t.pf)}` : '', t.ind ? `Indirect ${money(t.ind)}` : ''].filter(Boolean).join(' + '))}
+        ${cell('⭐', T('Премия', 'Premia'), t.premium ? money(t.premium) : '—', premHow(t.base, t.ind, t.ct, t.pf))}
         ${cell('🧾', T('Вычеты', 'Potrącenia'), money(Math.max(0, t.pay.brutto - t.pay.netto)), T('ZUS, здоровье, PIT', 'ZUS, zdrowotna, PIT'))}
       </div></div>`;
   }).join('') || `<div class="empty"><b>${T('Пока пусто', 'Na razie pusto')}</b>${T('Итоги появятся, когда начнёшь записывать смены.', 'Podsumowania pojawią się, gdy zaczniesz zapisywać zmiany.')}</div>`;
@@ -2059,6 +2209,15 @@ async function boxAdmSet(id, patch, okText) {
 }
 
 const EMOJI = ['👷', '📦', '🦺', '🚜', '⚡', '🔥', '🐺', '🦊', '🐻', '🌙', '☕', '🎧'];
+// Стаж по дате начала работы: «1 год 3 месяца».
+function stageText() {
+  const st = DB.profile.started; if (!st) return T('Номер и дата никуда не отправляются: номер виден на главной, стаж — здесь.', 'Numer i data nigdzie nie są wysyłane: numer widać na głównej, staż — tutaj.');
+  const [y, m, d] = st.split('-').map(Number), now = new Date();
+  let mo = (now.getFullYear() - y) * 12 + now.getMonth() - (m - 1); if (now.getDate() < d) mo--;
+  mo = Math.max(0, mo); const yy = Math.floor(mo / 12), mm = mo % 12;
+  const txt = [yy ? `${yy} ${P(yy, 'год|года|лет', 'rok|lata|lat')}` : '', mm || !yy ? `${mm} ${P(mm, 'месяц|месяца|месяцев', 'miesiąc|miesiące|miesięcy')}` : ''].filter(Boolean).join(' ');
+  return `${T('Стаж на складе', 'Staż na magazynie')}: <b>${txt}</b> (${T('с', 'od')} ${fmtD(st)}).`;
+}
 function renderProfile() {
   const th = (v, t) => `<button class="chip${DB.theme === v ? ' on' : ''}" data-act="theme" data-v="${v}">${t}</button>`;
   $('profile-form').innerHTML = `<div class="card">
@@ -2066,8 +2225,18 @@ function renderProfile() {
     <label class="field" style="margin-top:12px"><span>${T('Имя в рейтинге', 'Imię w rankingu')}</span><input class="in txt" id="pf-name" maxlength="40" value="${esc(DB.name)}" data-in="pf"></label>
     <div class="field" style="margin-top:12px"><span>${T('Значок', 'Ikona')}</span><div class="emojis">${EMOJI.map(e => `<button class="${DB.emoji === e ? 'on' : ''}" data-act="emoji" data-v="${e}">${e}</button>`).join('')}</div></div>
     <div class="field" style="margin-top:12px"><span>${T('Тема', 'Motyw')}</span><div class="chips">${th('auto', T('Как в Telegram', 'Jak w Telegramie'))}${th('dark', T('Тёмная', 'Ciemny'))}${th('light', T('Светлая', 'Jasny'))}</div></div>
+    <label class="switch" style="margin-top:10px"><span><b>${T('Праздничное оформление', 'Świąteczny wygląd')}</b><small>${T('Новый год, Хэллоуин, Пасха — за месяц; 8 марта и другие — на 2–3 дня', 'Nowy Rok, Halloween, Wielkanoc — miesiąc wcześniej; Dzień Kobiet i inne — na 2–3 dni')}</small></span><span class="tg"><input type="checkbox" data-act="fest-tg" ${DB.fest ? 'checked' : ''}><i></i></span></label>
     <div class="field" style="margin-top:12px"><span>${T('Свои станции на «Пиках»', 'Moje stanowiska w «Pikach»')}</span><button class="more-b" style="margin:0" data-act="st-edit"><span>${DB.mainSt.map(k => C.ST[k].name).join(' · ')}</span><small>${T('изменить', 'zmień')}</small><i aria-hidden="true">›</i></button></div>
     <div class="field" style="margin-top:12px"><span>${T('Неделя в календаре начинается с', 'Tydzień w kalendarzu zaczyna się od')}</span><div class="chips"><button class="chip${DB.ws === 'mon' ? ' on' : ''}" data-act="ws" data-v="mon">${T('понедельника', 'poniedziałku')}</button><button class="chip${DB.ws === 'sun' ? ' on' : ''}" data-act="ws" data-v="sun">${T('воскресенья', 'niedzieli')}</button></div></div>
+  </div>
+  <h2 class="sec">${T('Личное', 'Prywatne')} <small class="sec-note">🔒 ${T('видно только тебе', 'widzisz tylko ty')}</small></h2>
+  <div class="card">
+    <div class="field"><span>${T('Склад', 'Magazyn')}</span><div class="chips">${WAREHOUSES.map(w => `<button class="chip${DB.wh === w.id ? ' on' : ''}${w.open ? '' : ' soon'}" data-act="ob-wh-pf" data-v="${w.id}">${w.name}${w.open ? '' : ` · ${T('скоро', 'wkrótce')}`}</button>`).join('')}</div></div>
+    <div class="grid2" style="margin-top:12px">
+      <label class="field"><span>${T('Номер работника (ID)', 'Numer pracownika (ID)')}</span><input class="in" inputmode="numeric" autocomplete="off" maxlength="12" placeholder="9681" value="${esc(DB.profile.empId)}" data-in="pf-id"></label>
+      <label class="field"><span>${T('Работаю с', 'Pracuję od')}</span><input class="in" type="date" max="${C.iso(new Date())}" value="${DB.profile.started}" data-in="pf-start"></label>
+    </div>
+    <p class="hint" id="pf-stage">${stageText()}</p>
   </div>
   <h2 class="sec">${T('Аккаунт', 'Konto')}</h2>
   <div class="card vf-card ${STATE.verified ? 'ok' : 'no'}">${STATE.verified
@@ -2095,8 +2264,20 @@ const ACT = {
   },
   'ob-team': el => { STATE.obTeam = el.dataset.v; STATE.obGroup = null; document.body.dataset.team = el.dataset.v; haptic.pick(); onboard(); },
   'ob-group': el => { STATE.obGroup = el.dataset.v; haptic.pick(); onboard(); },
+  'ob-wh': el => {
+    const w = whOf(el.dataset.v);
+    if (!w.open || w.id !== el.dataset.v) { haptic.err(); el.classList.remove('nope'); void el.offsetWidth; el.classList.add('nope'); return toast(T(`Склад ${el.dataset.v.toUpperCase()} подключим скоро`, `Magazyn ${el.dataset.v.toUpperCase()} podłączymy wkrótce`)); }
+    haptic.ok(); el.classList.add('picked'); STATE.obWh = w.id;
+    // переход: выбранный склад подсвечивается, карточка уезжает к выбору смены
+    const card = document.querySelector('#consent .gate-card');
+    setTimeout(() => { card.classList.add('ob-next'); onboard(); setTimeout(() => card.classList.remove('ob-next'), 450); }, REDUCED ? 0 : 380);
+  },
+  'ob-wh-pf': el => { const w = WAREHOUSES.find(x => x.id === el.dataset.v);
+    if (!w || !w.open) { haptic.err(); return toast(T(`Склад ${el.dataset.v.toUpperCase()} подключим скоро`, `Magazyn ${el.dataset.v.toUpperCase()} podłączymy wkrótce`)); }
+    DB.wh = w.id; save(); haptic.pick(); renderProfile(); },
   'ob-done': () => {
     if (!STATE.obTeam || !STATE.obGroup) return;
+    DB.wh = STATE.obWh || DB.wh || 'm13';
     DB.team = STATE.obTeam; DB.group = STATE.obGroup; DB.teamAt = Date.now(); save(); applyTheme(); haptic.ok();
     $('consent').hidden = true; renderAll(); pushProfile(); pushRank();
     toast(`${T('Смена', 'Zmiana')} ${teamMeta(DB.team).label} ${DB.group}: ${T('график и оповещения настроены', 'grafik i powiadomienia ustawione')}`);
@@ -2211,8 +2392,17 @@ const ACT = {
   'sv-undo': () => { const mk = C.monthKey(new Date()), n = DB.entries.filter(e => e.src === 'sheet' && e.shiftDate.slice(0, 7) === mk).length;
     confirmSheet(T('Убрать дописанное?', 'Usunąć dopisane?'), T(`Удалю ${n} ${P(n, 'запись|записи|записей', 'wpis|wpisy|wpisów')}, добавленные сверкой с таблицей. Свои записи останутся.`, `Usunę ${n} ${P(n, 'wpis|wpisy|wpisów', 'wpis|wpisy|wpisów')} dodane z tabeli. Twoje wpisy zostaną.`), T('Убрать', 'Usuń'), () => {
       DB.entries = DB.entries.filter(e => !(e.src === 'sheet' && e.shiftDate.slice(0, 7) === mk)); save(); pushRank(); renderStats(); toast(T('Дописанное из таблицы убрано', 'Dopisane z tabeli usunięte')); }); },
+  'acc': el => {
+    const box = el.closest('.acc'), k = el.dataset.k, on = !box.classList.contains('open');
+    box.classList.toggle('open', on); el.setAttribute('aria-expanded', on); haptic.pick();
+    DB.ui.open = on ? [...new Set([...DB.ui.open, k])] : DB.ui.open.filter(x => x !== k); save();
+  },
+  'fest-off': () => { DB.fest = false; save(); haptic.pick(); renderFest(); toast(T('Праздничное оформление выключено. Вернуть — в профиле', 'Świąteczny wygląd wyłączony. Włączysz w profilu')); },
+  'fest-tg': el => { DB.fest = !!el.checked; save(); renderFest(); },
+  'rank-who': el => { const x = (STATE.rankRows || [])[+el.dataset.i]; if (x) { haptic.pick(); rankWho(x); } },
   'ind-open': () => { haptic.pick(); indSheet(indMonthDefault()); loadIndStats(); },
   'ind-month': el => { haptic.pick(); indSheet(el.dataset.v); },
+  'ind-kind': el => { haptic.pick(); indSheet(STATE.indMonth || indMonthDefault(), el.dataset.v === 'ct' ? 'ct' : 'ind'); },
   'ind-save': () => indSave(false),
   'ind-del': () => indSave(true),
   'slip-view': el => { STATE.slipView = el.dataset.m; STATE.slipErr = ''; haptic.pick();
@@ -2246,6 +2436,7 @@ document.addEventListener('change', e => {
   if (el.id === 'sv-file') { if (el.files && el.files[0]) svPhoto(el.files[0]); return; }
   if (el.dataset.in === 'slip-got') { setSlipGot(el.dataset.id, el.value); return; }
   if (el.dataset.in === 'sv' && el.type === 'date') { svInput(el); return; }
+  if (el.dataset.in === 'pf-start') { DB.profile.started = RE_DAY.test(el.value) && el.value <= C.iso(new Date()) ? el.value : ''; save(); const s = $('pf-stage'); if (s) s.innerHTML = stageText(); return; }
   if (el.dataset.in === 'birth') { DB.profile.birth = RE_DAY.test(el.value) ? el.value : ''; DB.profile.birthOk = false; save(); renderWallet(false); }
 });
 document.addEventListener('input', e => {
@@ -2257,6 +2448,7 @@ document.addEventListener('input', e => {
   else if (k === 'sv') svInput(e.target);
   else if (k === 'sv-paste') svPaste(e.target, e);
   else if (k === 'ba') { const id = +e.target.dataset.id; boxAdm.drafts[id] = e.target.value; const b = document.querySelector(`[data-act="ba-reply"][data-id="${id}"]`); if (b) b.disabled = !e.target.value.trim(); }
+  else if (k === 'pf-id') { DB.profile.empId = e.target.value.replace(/[^\dA-Za-z-]/g, '').slice(0, 12); save(); }
   else if (k === 'pf') { DB.name = e.target.value.trim().slice(0, 40); save(); renderHeader(); pushRank(); pushProfile(); }
 });
 $('sheet-bg').addEventListener('click', e => { if (e.target.id === 'sheet-bg') closeSheet(); });

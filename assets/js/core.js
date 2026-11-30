@@ -213,8 +213,8 @@
    *    absences (пропуски за месяц: премия ×1,25 / ×0,8 / 0 — см. premiumFactor),
    *    dark (Dodatek DARK, брутто), ekw (эквиваленты за одежду/стирку — без налога),
    *    deduct (удержания из «на руки»: benefit и т.п.), ytd (брутто с начала года до месяца — для лимита ulga),
-   *    bonus (премия за пики, брутто), indirect (премия Indirect из pasku — входит в премию,
- *    множитель обецности на неё не действует),
+   *    bonus (премия за пики, брутто), indirect (премия Indirect из pasku), cross (Cross Training) —
+   *    всё это премия: (пики + Indirect + Cross Training) × множитель обецности (×1,25 / ×0,8 / 0),
  *    extra (прочие доплаты брутто),
    *    young:true|false, kup:'local'|'commute', pit2:true|false, ppk:true|false,
    *    nightBasis:'min'|'own'
@@ -240,8 +240,8 @@
       night: r2((nightH + oNight) * nightRate),
       ovt50: r2(o50 * rate * 1.5),
       ovt100: r2(o100 * rate * 2),
-      // премия = пики × обецность + Indirect (сумма из pasku как есть)
-      bonus: r2(Math.max(0, +inp.bonus || 0) * premiumFactor(inp.absences) + Math.max(0, +inp.indirect || 0)),
+      // премия = (пики + Indirect + Cross Training) × обецность — так считает и Uli Bonus
+      bonus: r2((Math.max(0, +inp.bonus || 0) + Math.max(0, +inp.indirect || 0) + Math.max(0, +inp.cross || 0)) * premiumFactor(inp.absences)),
       dark: r2(Math.max(0, +inp.dark || 0)),
       extra: r2(Math.max(0, +inp.extra || 0)),
     };
@@ -269,6 +269,7 @@
              urlopVar: r2(urlopVar), urlopRate: r2(urlopRate),
              bonusBase: r2(Math.max(0, +inp.bonus || 0)), premiumFactor: premiumFactor(inp.absences),
              bonusPeaks: r2(Math.max(0, +inp.bonus || 0) * premiumFactor(inp.absences)), indirect: r2(Math.max(0, +inp.indirect || 0)),
+             cross: r2(Math.max(0, +inp.cross || 0)),
              parts, brutto, zus, zusParts, health, ppkEmp, ppkEr, kup, pitBase, pit, ekw, deduct, netto,
              young: !!inp.young, taxable: r2(taxable), exemptLeft: r2(exemptLeft) };
   }
@@ -430,8 +431,9 @@
     const sum = k => r2(slips.reduce((s, x) => s + (x.f[k] || 0), 0));
     const bonus = sum('bonus'), netto = sum('netto'), brutto = sum('brutto');
     const t = ctx.tracker || {};
-    // премия трекера = пики × обецность + Indirect
-    const how = () => [t.bonusBase > 0 ? `${T('пики', 'piki')} ${fmt(t.bonusBase)} × ${String(t.pf).replace('.', ',')}` : '', t.indirect > 0 ? `Indirect ${fmt(t.indirect)}` : ''].filter(Boolean).join(' + ');
+    // премия трекера = (пики + Indirect + Cross Training) × обецность
+    const how = () => { const xs = [t.bonusBase > 0 ? `${T('пики', 'piki')} ${fmt(t.bonusBase)}` : '', t.indirect > 0 ? `Indirect ${fmt(t.indirect)}` : '', t.cross > 0 ? `Cross Training ${fmt(t.cross)}` : ''].filter(Boolean);
+      return xs.length ? `${xs.length > 1 ? `(${xs.join(' + ')})` : xs[0]} × ${String(t.pf ?? 1).replace('.', ',')}` : ''; };
     if (t.bonus > 0) {
       const diff = r2(bonus - t.bonus), tol = Math.max(1, t.bonus * .005);
       if (diff >= -tol) add('ok', T('Премия', 'Premia'), T(`${fmt(bonus)} zł, трекер насчитал ${fmt(t.bonus)} zł (${how()})${diff > tol ? `, выплатили на ${fmt(diff)} zł больше` : ''}`, `${fmt(bonus)} zł, tracker policzył ${fmt(t.bonus)} zł (${how()})${diff > tol ? `, wypłacono o ${fmt(diff)} zł więcej` : ''}`));
@@ -536,10 +538,10 @@
   // Текст, скопированный из таблицы (ячейки через Tab) или набранный руками
   // («AT 6837 33:40:25 615,12»). Берём штуки, «Czas + doliczony» (последнее
   // время в строке — по нему таблица считает темп и норму) и премию.
-  const SHEET_LBL = [['incidents', /suma\s+incydent/i], ['mult', /mno[żz]nik\s+frekw/i], ['indirect', /premia\s+indirect/i],
+  const SHEET_LBL = [['incidents', /suma\s+incydent/i], ['mult', /mno[żz]nik\s+frekw/i], ['indirect', /premia\s+indirect/i], ['cross', /cross[\s-]*training/i],
     ['total', /suma\s+premii/i], ['sztuki', /premia\s+sztuki/i], ['from', /^od\b/i], ['to', /^do\b/i]];
   function parseSheet(text) {
-    const out = { rows: {}, from: '', to: '', incidents: null, mult: null, indirect: null, total: null, sztuki: null };
+    const out = { rows: {}, from: '', to: '', incidents: null, mult: null, indirect: null, cross: null, total: null, sztuki: null };
     const names = SHEET_ST.flatMap(([k, n]) => [[k, n], [k, ST[k].name]]).sort((a, b) => b[1].length - a[1].length);
     const isTime = c => /^\d{1,3}:\d{2}(:\d{2})?$/.test(String(c).trim());
     const take = (k, rest) => {
@@ -726,6 +728,7 @@
     ['incidents', (k, i) => (k[i] + (k[i + 1] || '')).startsWith('SUMAINCYD')],
     ['mult', (k, i) => k[i].startsWith('MNO') && (k[i + 1] || '').startsWith('FREK')],
     ['indirect', (k, i) => (k[i] + (k[i + 1] || '')).startsWith('PREMIAINDIR')],
+    ['cross', (k, i) => (k[i] + (k[i + 1] || '') + (k[i + 2] || '')).replace(/^PREMIA/, '').startsWith('CROSSTRAIN')],
     ['total', (k, i) => (k[i] + (k[i + 1] || '')).startsWith('SUMAPREMI')],
     ['sztuki', (k, i) => (k[i] + (k[i + 1] || '')).startsWith('PREMIASZTUK')],
   ];
@@ -733,7 +736,7 @@
     if (!m || +m[1] < 1 || +m[1] > 31 || +m[2] < 1 || +m[2] > 12) return '';
     const d = sheetDate(`${m[1]}.${m[2]}.${m[3]}`); return d >= '2024-01-01' && d < '2031-01-01' ? d : ''; };
   function ocrSheet(words) {
-    const out = { rows: {}, from: '', to: '', incidents: null, mult: null, indirect: null, total: null, sztuki: null, skipped: [] };
+    const out = { rows: {}, from: '', to: '', incidents: null, mult: null, indirect: null, cross: null, total: null, sztuki: null, skipped: [] };
     const found = {}, dates = [];
     for (const row of ocrRows(words)) {
       const keys = row.map(w => ocrKey(w.t));
@@ -775,13 +778,38 @@
     return out;
   }
 
+  // ── праздничное оформление ────────────────────────────────────────
+  // Крупные праздники (их в магазинах и городе объявляют заранее) — за 30 дней
+  // и ещё 7 дней после. Мелкие — 2 дня до и сам день. Мелкий важнее крупного,
+  // если совпали (Andrzejki внутри зимнего окна).
+  // → { id, tier: 'major'|'minor', day: 'YYYY-MM-DD', left: дней до дня (0 — сегодня, <0 — уже прошёл) } | null
+  const daysDiff = (a, b) => Math.round((Date.parse(b + 'T12:00:00') - Date.parse(a + 'T12:00:00')) / 864e5);
+  function holidayNow(now = new Date()) {
+    const today = iso(now), y = now.getFullYear(), D = (yy, m, d) => iso(new Date(yy, m - 1, d));
+    const hit = (id, tier, day, before, after) => { const l = daysDiff(today, day); return l <= before && l >= -after ? { id, tier, day, left: l } : null; };
+    const minor = [['valentine', D(y, 2, 14)], ['fatthu', addDays(iso(easter(y)), -52)], ['women', D(y, 3, 8)], ['mother', D(y, 5, 26)],
+      ['child', D(y, 6, 1)], ['boy', D(y, 9, 30)], ['independence', D(y, 11, 11)], ['andrzejki', D(y, 11, 29)]];
+    const near = minor.map(([id, day]) => hit(id, 'minor', day, 2, 0)).filter(Boolean).sort((a, b) => a.left - b.left)[0];
+    if (near) return near;                                   // совпали два мелких — ближайший
+    // зима: от Wigilii − 30 дней до 7 января; до 26.12 считаем к Рождеству, потом — к Новому году
+    for (const yy of [y - 1, y]) {
+      const start = addDays(D(yy, 12, 24), -30), end = D(yy + 1, 1, 7);
+      if (today >= start && today <= end) {
+        const xmas = today <= D(yy, 12, 26), day = xmas ? D(yy, 12, 24) : D(yy + 1, 1, 1);
+        return { id: xmas ? 'xmas' : 'newyear', tier: 'major', day, left: daysDiff(today, day) };
+      }
+    }
+    for (const [id, day] of [['halloween', D(y, 10, 31)], ['easter', iso(easter(y))]]) { const h = hit(id, 'major', day, 30, 7); if (h) return h; }
+    return null;
+  }
+
   const Core = {
     ST, r2, rateFor, calc, monthAgg, monthBonus, monthSnapshot,
     SHEET_ST, parseDur, parseNum, parseSheet, sheetSpread, sheetDate, ocrSheet, ocrRows, ocrMerge, ocrBinarize,
     slipCheck, isWorkday, payDeadline, payday, setLang,
     iso, monthKey, addDays, addMonths, hmMin, daysInMonth,
     SHIFT_CUT_H, shiftDayFrom, shiftToday, shiftYest, shiftBounds, startedShiftDay, minutesBetween, nightMinutes,
-    parseSpan, monthPlan, easter, plHolidays, nominalHours,
+    parseSpan, monthPlan, easter, plHolidays, nominalHours, holidayNow,
     TAX, minWage, salary, ATTENDANCE, premiumFactor, urlopAverage, variableOf, urlopWindow, youngStatus, PAY_DAY, walletMonth, walletUntil, daysLeft,
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = Core;

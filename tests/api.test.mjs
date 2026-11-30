@@ -133,6 +133,21 @@ await t('rank: Indirect в премии — только сколько запи
     const row = { month: M, peaks: 0, hours: 8, shifts: 1, indirect: 900 };
     assert.equal((await post({ initData: initData({ ...me, id: 794 }), action: 'rank', row: { ...row, bonus: 900 } })).status, 200);
     assert.equal((await post({ initData: initData({ ...me, id: 795 }), action: 'rank', row: { ...row, bonus: 5000, indirect: 5000 } })).status, 422);
+    // (Indirect 900 + Cross Training 200) × 1,25 = 1375 — проходит, больше — нет
+    await new Promise(r => setTimeout(r, 1010));
+    assert.equal((await post({ initData: initData({ ...me, id: 794 }), action: 'rank', row: { ...row, bonus: 1375, cross: 200, pf: 1.25 } })).status, 200);
+    await new Promise(r => setTimeout(r, 1010));
+    assert.equal((await post({ initData: initData({ ...me, id: 794 }), action: 'rank', row: { ...row, bonus: 1400, cross: 200, pf: 1.25 } })).status, 422);
+  } finally { globalThis.fetch = real; }
+});
+await t('rank: станции в строке — только известные и правдоподобные', async () => {
+  const M = new Date().toISOString().slice(0, 7), real = globalThis.fetch, sent = [];
+  globalThis.fetch = async (url, init = {}) => { if (String(url).endsWith('/leaderboard')) sent.push(JSON.parse(init.body)); return new Response('', { status: 201 }); };
+  try {
+    const st = { os: { p: 700, h: 12 }, pa: { p: 3000, h: 16 }, xx: { p: 5, h: 1 }, sio: { p: 99999, h: 1 }, pc: '<b>' };
+    const r = await post({ initData: initData({ ...me, id: 797 }), action: 'rank', row: { month: M, peaks: 3700, hours: 28, shifts: 4, bonus: 0, st } });
+    assert.equal(r.status, 200);
+    assert.deepEqual(sent[0].st, { os: { p: 700, h: 12 }, pa: { p: 3000, h: 16 } });
   } finally { globalThis.fetch = real; }
 });
 await t('peaks: записи месяца с доверенным uid, мусор отбрасывается', async () => {

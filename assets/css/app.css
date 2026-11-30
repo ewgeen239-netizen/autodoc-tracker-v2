@@ -649,3 +649,88 @@ button.whist{width:100%;text-align:left}
 .sv-act p{font-size:14px;margin-bottom:12px}
 .sv-note.warn{background:rgba(242,194,48,.16);color:var(--text)}
 .sv-note b{font-family:var(--f-num)}
+
+/* ── кошелёк: раскрывающиеся разделы ── */
+.acc{padding:0;overflow:hidden}
+.acc-plain{margin-top:12px}
+.acc-h{width:100%;margin:0;padding:15px 16px;text-align:left;min-height:56px}
+.acc-h small{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0;font-size:13px}
+.acc-h b{flex:none}
+.acc-h .chev{flex:none;width:28px;height:28px;border-radius:50%;background:var(--bg2);display:grid;place-items:center;margin-left:4px}
+.acc-h .chev::before{content:'';width:8px;height:8px;border-right:2px solid var(--sub);border-bottom:2px solid var(--sub);transform:translateY(-2px) rotate(45deg);transition:transform .25s}
+.acc.open .acc-h .chev::before{transform:translateY(2px) rotate(-135deg)}
+.acc-b{display:grid;grid-template-rows:0fr;transition:grid-template-rows .28s ease}
+.acc.open .acc-b{grid-template-rows:1fr}
+.acc-in{min-height:0;overflow:hidden;padding:0 16px;visibility:hidden;transition:visibility 0s .28s}
+.acc.open .acc-in{padding-bottom:16px;visibility:visible;transition:visibility 0s}
+.acc-in > .list{margin-top:2px}
+@media (prefers-reduced-motion: reduce){.acc-b,.acc-h .chev::before{transition:none}}
+
+/* ── выбор склада при первом входе ── */
+.wh-list{display:grid;gap:10px;margin-top:16px}
+.wh-b{display:flex;align-items:center;gap:12px;width:100%;padding:14px 16px;border-radius:var(--r-card);background:var(--bg2);border:1.5px solid var(--line2);text-align:left;transition:transform .2s,border-color .2s,background .2s}
+.wh-b:not(.soon){border-color:var(--acc-line)}
+.wh-b:not(.soon):active{transform:scale(.98)}
+.wh-ic{width:42px;height:42px;border-radius:12px;background:var(--acc-soft);display:grid;place-items:center;font-size:22px;flex:none}
+.wh-t{flex:1;min-width:0}
+.wh-t b{display:block;font:700 22px/1.1 var(--f-num)}
+.wh-t small{color:var(--sub);font-size:13px}
+.wh-go{font:700 26px/1 var(--f-num);color:var(--acc)}
+.wh-soon{padding:4px 10px;border-radius:999px;background:var(--card2);color:var(--sub);font:600 12px/1.3 var(--f-txt)}
+.wh-b.soon{opacity:.55}
+.wh-b.soon .wh-ic{background:var(--card2);filter:grayscale(1)}
+.wh-b.picked{background:var(--acc);border-color:var(--acc);color:var(--ink);transform:scale(1.02)}
+.wh-b.picked .wh-t small,.wh-b.picked .wh-go{color:var(--ink)}
+.wh-b.nope{animation:wh-nope .35s}
+@keyframes wh-nope{20%,60%{transform:translateX(-6px)}40%,80%{transform:translateX(6px)}}
+.gate-card.ob-next{animation:ob-next .42s ease}
+@keyframes ob-next{from{opacity:0;transform:translateX(36px)}to{opacity:1;transform:none}}
+.wh-chip{display:inline-flex;gap:6px;align-items:center;margin:2px 0 8px;padding:5px 12px;border-radius:999px;background:var(--acc-soft);color:var(--text);font-size:13px}
+.wh-chip b{font:700 15px/1 var(--f-num)}
+.chip.soon{opacity:.5}
+.sec-note{font:500 13px var(--f-txt);color:var(--sub)}
+#plate-code[role=button]{text-decoration:underline dotted;cursor:pointer}
+@media (prefers-reduced-motion: reduce){.gate-card.ob-next,.wh-b.nope{animation:none}}
+
+/* ── рейтинг: роль под именем и окно человека ── */
+.rk-row{cursor:pointer}
+.rk-row:active{transform:scale(.985)}
+.rk-role{display:block;margin-top:2px;font:600 12.5px/1.3 var(--f-txt);color:var(--acc);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.who-h{display:flex;align-items:center;gap:12px;margin-bottom:14px}
+.who-h h3{margin:0}
+.who-h small{color:var(--sub);font-size:13.5px}
+.who-av{width:48px;height:48px;border-radius:14px;background:var(--bg2);display:grid;place-items:center;font-size:26px;flex:none}
+.who-st{display:grid;gap:12px}
+.who-r{display:flex;gap:12px;align-items:flex-start}
+.who-r .st-tag{width:44px;height:30px;font-size:13px}
+.who-b{flex:1;min-width:0}
+.who-l{display:flex;justify-content:space-between;gap:8px;font-size:14px}
+.who-l b{font-weight:600}
+.who-l span{color:var(--sub);white-space:nowrap}
+.who-l span b{color:var(--text);font:700 16px var(--f-num)}
+.who-bar{height:6px;border-radius:3px;background:var(--bg2);margin:6px 0 4px;overflow:hidden}
+.who-bar i{display:block;height:100%;background:var(--acc);border-radius:3px}
+.who-b small{color:var(--sub);font-size:12.5px}
+
+/* ── праздничное оформление ── */
+.fest-bar{display:flex;align-items:center;gap:10px;margin:0 0 10px;padding:10px 12px 10px 14px;border-radius:14px;
+  background:linear-gradient(100deg,var(--card) 0%,var(--card2) 100%);box-shadow:var(--shadow);font-size:14px}
+.fest-bar[hidden]{display:none}
+.fest-bar b{flex:1;font-weight:600;line-height:1.3}
+.fest-ic{font-size:24px;line-height:1}
+.fest-x{width:28px;height:28px;border-radius:50%;color:var(--sub);font-size:18px;line-height:1;flex:none}
+.plate[data-fest-ic]:not([data-fest-ic=""])::after{content:attr(data-fest-ic);position:absolute;right:36px;top:8px;font-size:24px;
+  transform:rotate(12deg);filter:drop-shadow(0 4px 6px rgba(0,0,0,.25));pointer-events:none}
+/* гирлянда по верхнему краю таблички на Рождество и Новый год */
+body[data-fest=xmas] .plate,body[data-fest=newyear] .plate{
+  background:radial-gradient(circle at 8px 4px,#EF5B4C 3px,transparent 3.6px) 0 0/48px 9px repeat-x,
+    radial-gradient(circle at 24px 4px,#1E9E5A 3px,transparent 3.6px) 0 0/48px 9px repeat-x,
+    radial-gradient(circle at 40px 4px,#2F6FE0 3px,transparent 3.6px) 0 0/48px 9px repeat-x,var(--acc)}
+body[data-fest=halloween] .plate{box-shadow:inset 0 -4px 0 #7A3FC9,var(--shadow,none)}
+.fest-fx{position:fixed;inset:0;pointer-events:none;z-index:5;overflow:hidden;display:none}
+body[data-page=home] .fest-fx{display:block}
+.fest-fx i{position:absolute;top:-30px;font-style:normal;color:#9CC3E6;opacity:.8;text-shadow:0 0 4px rgba(60,110,160,.25);animation:fest-fall linear infinite}
+[data-theme=dark] .fest-fx i{color:#fff;text-shadow:0 0 6px rgba(255,255,255,.4)}
+@media (prefers-color-scheme: dark){:root:not([data-theme=light]) .fest-fx i{color:#fff;text-shadow:0 0 6px rgba(255,255,255,.4)}}
+@keyframes fest-fall{0%{transform:translate(0,-20px) rotate(0)}50%{transform:translate(18px,50vh) rotate(160deg)}100%{transform:translate(-6px,105vh) rotate(320deg)}}
+@media (prefers-reduced-motion: reduce){.fest-fx{display:none!important}}

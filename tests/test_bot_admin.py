@@ -156,6 +156,26 @@ assert "новых 2, в работе 1" in out and "Не открыты: 1" in 
 assert "#7 ⚠️ Жалоба · аноним" in out and "Ola" not in out and "&lt;опоздал&gt;" in out and "#5 💡 Идея · Jan" in out
 ok("/box — скринька для админа")
 
+# склад: при первом /start — выбор; закрытый склад — только подсказка; M13 — запись и меню
+PATCH_U = []
+Store.patch_user = lambda self, uid, patch: PATCH_U.append((uid, patch))
+Store.upsert_user = lambda self, row: None
+EDITS, ALERTS = [], []
+B.bot.edit_message_text = lambda text, chat, mid, **kw: EDITS.append(text)
+B.bot.answer_callback_query = lambda cid, text=None, show_alert=None, **kw: ALERTS.append(text)
+B.time.sleep = lambda s: None
+B.WH_MEM.clear(); SENT.clear()
+B.cmd_start(NS(text="/start", chat=NS(id=5550001), from_user=NS(id=5550001, first_name="Ola", last_name=None, username="ola")))
+assert "Выбери свой склад" in SENT[-1][1]
+call = lambda d: NS(id="c1", data=d, from_user=NS(id=5550001, first_name="Ola", last_name=None, username="ola"),
+                    message=NS(chat=NS(id=5550001), message_id=9))
+B.handle_cb(call("wh_m40"), 5550001, "wh_m40")
+assert "M40 подключим скоро" in ALERTS[-1] and not PATCH_U
+SENT.clear(); B.handle_cb(call("wh_m13"), 5550001, "wh_m13")
+assert PATCH_U == [("5550001", {"warehouse": "m13"})] and "Склад M13 подключён" in EDITS[-1] and "▰▰▰▰▰" in EDITS[-2]
+assert B.user_wh(5550001) == "m13" and SENT                         # дальше — обычное меню
+ok("склад: выбор при первом входе, M13 открыт, остальные «скоро»")
+
 # админы уходят в таблицу admins, лишние удаляются
 import shifts as SH_
 calls = []
