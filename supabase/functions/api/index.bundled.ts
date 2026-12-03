@@ -452,6 +452,43 @@ Deno.serve(async (req) => {
         return json({ ok: true, n: own.length, fixes });
       }
 
+      case "peaks_mine": {
+        // Свои записи за месяц — архив по дням восстанавливает их, если на телефоне
+        // остался только итог месяца. Чужие записи так не получить: uid из initData.
+        const month = String(body.month ?? "");
+        if (!monthOk(month)) return json({ error: "bad month" }, 400);
+        const r = await db(`peaks?uid=eq.${uid}&month=eq.${month}&deleted=not.is.true&select=id,day,station,peaks,hours,t_from,t_to,added&order=day.asc&limit=300`);
+        if (!r.ok) return json({ error: "db" }, 500);
+        const entries = ((await r.json()) as { id: number; day: string; station: string; peaks: number; hours: number; t_from: string | null; t_to: string | null; added: string | null }[])
+          .map(x => ({ id: Number(x.id), day: x.day, station: x.station, peaks: Number(x.peaks), hours: Number(x.hours), from: x.t_from, to: x.t_to, added: x.added }));
+        return json({ ok: true, entries });
+      }
+
+      case "rank_who": {
+        // Только админу: кто стоит за строкой рейтинга. Строку ищем по pub
+        // (непрозрачный id из рейтинга), Telegram ID наружу — только админу.
+        if (!(await isAdmin(uid))) return json({ error: "forbidden" }, 403);
+        const month = String(body.month ?? ""), pub = String(body.pub ?? "");
+        if (!monthOk(month) || !/^[0-9a-f]{16}$/.test(pub)) return json({ error: "bad input" }, 422);
+        const lr = await db(`leaderboard?pub=eq.${pub}&month=eq.${month}&select=uid,name,photo_url,bonus,peaks,hours,shifts,ppc,pf,team,grp,st,updated_at&limit=1`);
+        if (!lr.ok) return json({ error: "db" }, 500);
+        const row = (await lr.json())[0];
+        if (!row) return json({ error: "not found" }, 404);
+        const who = encodeURIComponent(String(row.uid));
+        const [ur, cr, hr, pr, ir] = await Promise.all([
+          db(`bot_users?uid=eq.${who}&select=name,username,active,started_at,team,grp,warehouse,updated_at&limit=1`),
+          db(`consents?uid=eq.${who}&select=version,accepted_at,tg_username&order=accepted_at.desc&limit=1`),
+          db(`leaderboard?uid=eq.${who}&select=month,bonus,peaks,hours,shifts&order=month.desc&limit=12`),
+          db(`peaks?uid=eq.${who}&month=eq.${month}&deleted=not.is.true&select=day,station,peaks,hours,t_from,t_to,admin_at&order=day.asc&limit=300`),
+          db(`indirect?uid=eq.${who}&month=eq.${month}&select=amount,hours&limit=1`),
+        ]);
+        const one = async (r: Response) => r.ok ? ((await r.json())[0] ?? null) : null;
+        const all = async (r: Response) => r.ok ? await r.json() : [];
+        const { uid: tgId, ...lb } = row;
+        return json({ ok: true, uid: String(tgId), row: lb, user: await one(ur), consent: await one(cr),
+          months: await all(hr), entries: await all(pr), indirect: await one(ir) });
+      }
+
       case "consent": {
         const row = {
           uid, version: clean(body.version, 10) || "2.0",

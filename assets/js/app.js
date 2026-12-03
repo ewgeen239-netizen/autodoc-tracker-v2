@@ -6,7 +6,7 @@
 'use strict';
 
 const C = window.Core, CFG = window.APP_CONFIG;
-const APP_VERSION = '20261130.0552';                                  // ставит tools/bump_version.py
+const APP_VERSION = '20261203.2041';                                  // ставит tools/bump_version.py
 // Скрипт Telegram создаёт WebApp и в обычном браузере — тогда это пустышка
 // версии 6.0. Работаем с ним только внутри Telegram, где есть подписанный initData.
 const TG_RAW = window.Telegram && window.Telegram.WebApp;
@@ -255,12 +255,11 @@ async function api(action, payload = {}, timeout = 9000) {
   } finally { clearTimeout(t); }
 }
 
-let _rankT = null;
-function pushRank() {
+const _rankT = {};
+function pushRank(m = C.monthKey(new Date())) {
   if (!STATE.verified) return;
-  clearTimeout(_rankT);
-  _rankT = setTimeout(async () => {
-    const m = C.monthKey(new Date());
+  clearTimeout(_rankT[m]);
+  _rankT[m] = setTimeout(async () => {
     // записи пиков месяца — админ смотрит их в боте (/peaks) и может исправить:
     // исправления приходят в ответе и заменяют свои записи на телефоне
     const entries = DB.entries.filter(e => e.shiftDate.slice(0, 7) === m)
@@ -499,13 +498,15 @@ async function loadSchedule() {
   return null;
 }
 
-// Сырые пики прошлых месяцев → итог в архив, записи удаляем.
+// Прошлые месяцы: итог — в архив, а сами записи по дням храним год,
+// чтобы в «Итогах месяцев» открыть любой день и (за прошлый месяц) исправить.
+const KEEP_MONTHS = 12;
 function pruneOldMonths() {
-  const cm = C.monthKey(new Date());
-  const old = DB.entries.filter(e => e.shiftDate.slice(0, 7) !== cm && e.shiftDate.slice(0, 7) < cm);
+  const cm = C.monthKey(new Date()), cut = C.addMonths(cm, -KEEP_MONTHS);
+  const old = DB.entries.filter(e => e.shiftDate.slice(0, 7) < cm);
   if (!old.length) return;
-  [...new Set(old.map(e => e.shiftDate.slice(0, 7)))].forEach(m => { const s = C.monthSnapshot(DB.entries, m); DB.archive[m] = s; });
-  DB.entries = DB.entries.filter(e => !(e.shiftDate.slice(0, 7) < cm));
+  [...new Set(old.map(e => e.shiftDate.slice(0, 7)))].forEach(m => { DB.archive[m] = C.monthSnapshot(DB.entries, m); });
+  DB.entries = DB.entries.filter(e => e.shiftDate.slice(0, 7) >= cut);
 }
 
 // ═════════════════════ ТЕМА ═════════════════════
@@ -909,7 +910,7 @@ function qaSave() {
   save(); haptic.ok();
   btn.textContent = T('Сохранено', 'Zapisano'); btn.classList.add('ok');
   setTimeout(() => { renderPeaks(); }, 700);
-  pushRank();
+  entriesChanged(day.slice(0, 7));
   toast(`${T('Записано', 'Zapisano')}: ${p} ${T('шт', 'szt.')}, ${C.ST[STATE.curSt].name} · ${dayName(day)}`);
 }
 
@@ -1947,7 +1948,12 @@ async function renderRating() {
     if (!rows.length) { wrap.innerHTML = `<div class="empty"><b>${T('Пока никого', 'Na razie nikogo')}</b>${T('Запиши смену — и окажешься в таблице.', 'Zapisz zmianę — i trafisz do tabeli.')}</div>`; return; }
     const medal = ['🥇', '🥈', '🥉'];
     STATE.rankRows = rows;
-    wrap.innerHTML = rows.map((x, i) => { const me = !!STATE.pub && x.pub === STATE.pub, ro = roleOf(x.st); return `
+    // админ: фильтр по смене и сводка — сколько человек и сумма премий
+    const tf = STATE.admin && TEAM_COL[STATE.rankTeam] ? STATE.rankTeam : '';
+    const shown = rows.map((x, i) => [x, i]).filter(([x]) => !tf || x.team === tf);
+    const adm = STATE.admin ? `<div class="rk-adm"><div class="chips">${['', 'dark', 'orange', 'green'].map(k => `<button class="chip${tf === k ? ' on' : ''}" data-act="rank-team" data-v="${k}">${k ? esc(teamMeta(k).label) : T('Все', 'Wszyscy')}</button>`).join('')}</div>
+      <small>🛡 ${shown.length} ${P(shown.length, 'человек|человека|человек', 'osoba|osoby|osób')} · ${money(shown.reduce((s, [x]) => s + (+x.bonus || 0), 0))} zł · ${T('нажми на человека — ник, аккаунт, записи', 'kliknij osobę — nick, konto, wpisy')}</small></div>` : '';
+    wrap.innerHTML = adm + shown.map(([x, i]) => { const me = !!STATE.pub && x.pub === STATE.pub, ro = roleOf(x.st); return `
       <button class="strow rk-row${me ? ' me-row' : ''}" data-act="rank-who" data-i="${i}"><span class="rk">${i < 3 ? medal[i] : i + 1}</span>
         <span class="strow-b"><span class="rk-name"><b>${esc(x.emoji || '👷')} ${esc(x.name || T('Аноним', 'Anonim'))}${me ? T(' (ты)', ' (ty)') : ''}</b>${teamTag(x.team, x.grp)}</span>${ro ? `<span class="rk-role">${ro.ic} ${ro.name} · ${ro.st.map(k => C.ST[k].name).join(', ')}</span>` : ''}<small>${int(x.peaks)} ${T('шт', 'szt.')}, ${int(x.shifts)} ${P(+x.shifts || 0, 'смена|смены|смен', 'zmiana|zmiany|zmian')}, ${T('темп', 'tempo')} ${h1(x.ppc)}</small></span>
         <span class="strow-r">${money(x.bonus)}<small>zł</small></span></button>`; }).join('');
@@ -1985,7 +1991,58 @@ function rankWho(x) {
         <small>${Math.round(v.h / H * 100)}% ${T('времени', 'czasu')} · ${about(v.p)} ${T('шт', 'szt.')} · ${T('норма', 'norma')} ${C.ST[k].norm}</small></div></div>`).join('')}</div>
       <p class="hint">${T('Видно не всё: штуки округлены до сотен, премия по станциям скрыта.', 'Nie widać wszystkiego: sztuki zaokrąglone do setek, premia za stanowiska ukryta.')}</p>`
       : `<p>${T('Человек ещё не обновил трекер — станции появятся, когда он откроет приложение.', 'Ta osoba jeszcze nie zaktualizowała trackera — stanowiska pojawią się, gdy otworzy aplikację.')}</p>`}
+    ${STATE.admin ? `<div class="who-adm" id="who-adm">${x.pub ? `<p class="hint">${T('Загружаю данные для админа…', 'Wczytuję dane dla admina…')}</p>` : `<p class="hint">${T('У строки нет id — человек давно не открывал трекер.', 'Wiersz nie ma id — osoba dawno nie otwierała trackera.')}</p>`}</div>` : ''}
     <div class="stack"><button class="btn btn-ghost btn-wide" data-act="sheet-close">${T('Закрыть', 'Zamknij')}</button></div>`);
+  if (STATE.admin && x.pub) whoAdmin(x);
+}
+
+// ── только для админа: кто стоит за строкой рейтинга ──
+// Сервер отвечает лишь админу (403 остальным). Здесь — ник и ссылка на аккаунт,
+// Telegram ID, склад и смена из бота, точные числа месяца, записи по дням и
+// прошлые месяцы. Номер работника и дата начала работы остаются на телефоне человека.
+async function whoAdmin(x) {
+  const box = () => $('who-adm');
+  const m = STATE.rankMonth || C.monthKey(new Date());
+  let j;
+  try { j = await api('rank_who', { month: m, pub: x.pub }); }
+  catch (e) { if (box()) box().innerHTML = `<p class="hint">${e.status === 403 ? T('Только для администраторов.', 'Tylko dla administratorów.') : e.status === 404 ? T('Строка не найдена — рейтинг обновился, открой раздел снова.', 'Nie znaleziono wiersza — ranking się zmienił, otwórz sekcję ponownie.') : T('Нет связи с сервером.', 'Brak połączenia z serwerem.')}</p>`; return; }
+  if (!box()) return;
+  const u = j.user || {}, r = j.row || {}, uname = /^[A-Za-z0-9_]{4,40}$/.test(u.username || '') ? u.username : /^[A-Za-z0-9_]{4,40}$/.test(j.consent?.tg_username || '') ? j.consent.tg_username : '';
+  const dt = v => { const d = v ? new Date(v) : null; return d && !isNaN(d) ? `${d.getDate()} ${MONTHS_GEN[d.getMonth()]} ${d.getFullYear()}` : '—'; };
+  const wh = WAREHOUSES.find(w => w.id === u.warehouse);
+  const kv = (k, v) => `<div class="adm-kv"><span>${k}</span><b>${v}</b></div>`;
+  const hU = T('ч', 'h'), sU = T('шт', 'szt.');
+  const st = r.st && typeof r.st === 'object' ? Object.entries(r.st).filter(([k, v]) => C.ST[k] && v && v.h > 0).sort((a, b) => b[1].h - a[1].h) : [];
+  const by = {}; (Array.isArray(j.entries) ? j.entries : []).forEach(e => { if (C.ST[e.station] && RE_DAY.test(e.day)) (by[e.day] = by[e.day] || []).push(e); });
+  const days = Object.keys(by).sort().reverse();
+  const months = Array.isArray(j.months) ? j.months.filter(z => RE_MK.test(z.month)) : [];
+  box().innerHTML = `<h4>🛡 ${T('Видно только админу', 'Widoczne tylko dla admina')}</h4>
+    <div class="adm-card">
+      ${kv('Telegram', `${esc(u.name || r.name || '—')}${uname ? ` · @${esc(uname)}` : ''}`)}
+      ${kv('ID', `<span class="adm-id">${esc(j.uid)}</span>`)}
+      ${kv(T('Склад, смена', 'Magazyn, zmiana'), `${wh ? esc(wh.name) : '—'} · ${u.team ? esc(teamMeta(u.team).label) + (u.grp ? ' ' + esc(u.grp) : '') : '—'}`)}
+      ${kv(T('В боте с', 'W bocie od'), `${dt(u.started_at)}${u.active === false ? ` · <span class="bad">${T('заблокировал бота', 'zablokował bota')}</span>` : ''}`)}
+      ${kv(T('Согласие', 'Zgoda'), j.consent ? `v${esc(j.consent.version)} · ${dt(j.consent.accepted_at)}` : '—')}
+      ${kv(T('Трекер обновлён', 'Tracker zaktualizowany'), dt(r.updated_at))}
+      <div class="adm-btns">
+        ${uname ? `<button class="btn btn-acc" data-act="open-tg" data-u="${esc(uname)}">✈️ ${T('Открыть аккаунт', 'Otwórz konto')}</button>` : ''}
+        <button class="btn btn-ghost" data-act="copy-txt" data-v="${esc(j.uid)}">📋 ${T('Скопировать ID', 'Kopiuj ID')}</button>
+      </div>
+      <p class="hint">${uname ? '' : T('Ника в Telegram нет — ссылку на аккаунт не построить. ', 'Brak nicku w Telegramie — nie da się zbudować linku. ')}${T(`Написать через бота: /msg ${esc(j.uid)} текст`, `Napisz przez bota: /msg ${esc(j.uid)} tekst`)}</p>
+    </div>
+    <h4>${T('Точно за', 'Dokładnie za')} ${mLabel(m)}</h4>
+    <div class="ms-grid">
+      <div class="ms-c"><span>⭐ ${T('Премия', 'Premia')}</span><b>${money(r.bonus)}</b><small>${r.pf ? '×' + fx(+r.pf) : ''}</small></div>
+      <div class="ms-c"><span>📦 ${T('Пики', 'Piki')}</span><b>${int(r.peaks)}</b><small>${T('темп', 'tempo')} ${h1(r.ppc)}</small></div>
+      <div class="ms-c"><span>🗓 ${T('Смен', 'Zmian')}</span><b>${int(r.shifts)}</b><small>${h1(r.hours)} ${hU}</small></div>
+      ${j.indirect ? `<div class="ms-c"><span>🧭 Indirect</span><b>${money(j.indirect.amount)}</b><small>${h1(j.indirect.hours)} ${hU}</small></div>` : ''}
+    </div>
+    ${st.length ? `<div class="adm-st">${st.map(([k, v]) => `<div class="ent"><span class="st-tag" style="background:${C.ST[k].col}">${C.ST[k].name}</span><span class="ent-b"><b>${int(v.p)}</b>${sU}, ${h1(v.h)} ${hU}, ${T('темп', 'tempo')} ${h1(v.p / v.h)}</span></div>`).join('')}</div>` : ''}
+    <h4>${T('Записи по дням', 'Wpisy według dni')}</h4>
+    ${days.length ? days.map(d => { const l = by[d]; return `<div class="day"><div class="day-h"><b>${esc(dayName(d))}</b><span>${int(l.reduce((s, e) => s + +e.peaks, 0))} ${sU}, ${h1(l.reduce((s, e) => s + +e.hours, 0))} ${hU}</span></div>
+      ${l.map(e => `<div class="ent"><span class="st-tag" style="background:${C.ST[e.station].col}">${C.ST[e.station].name}</span><span class="ent-b"><b>${int(e.peaks)}</b>${sU}, ${h1(e.hours)} ${hU}${RE_HM.test(e.t_from || '') && RE_HM.test(e.t_to || '') ? `, ${e.t_from}–${e.t_to}` : ''}${e.admin_at ? ` · ✎ ${T('исправлено админом', 'poprawione przez admina')}` : ''}</span></div>`).join('')}</div>`; }).join('')
+      : `<p class="hint">${T('Записей за месяц на сервере нет.', 'Brak wpisów za miesiąc na serwerze.')}</p>`}
+    ${months.length > 1 ? `<h4>${T('По месяцам', 'Według miesięcy')}</h4><div class="adm-months">${months.map(z => `<div class="adm-kv"><span>${mLabel(z.month)}</span><b>${money(z.bonus)} zł · ${int(z.peaks)} ${sU} · ${int(z.shifts)} ${T('смен', 'zmian')}</b></div>`).join('')}</div>` : ''}`;
 }
 
 // Маленький бейдж смены в рейтинге: точка цвета смены + «DARK A». Не переносится,
@@ -2045,8 +2102,141 @@ function renderArchive() {
         ${cell('📦', T('Пики', 'Piki'), t.peaks ? int(t.peaks) : '—', t.peaks ? `${T('темп', 'tempo')} ${h1(t.ppc)}` : '')}
         ${cell('⭐', T('Премия', 'Premia'), t.premium ? money(t.premium) : '—', premHow(t.base, t.ind, t.ct, t.pf))}
         ${cell('🧾', T('Вычеты', 'Potrącenia'), money(Math.max(0, t.pay.brutto - t.pay.netto)), T('ZUS, здоровье, PIT', 'ZUS, zdrowotna, PIT'))}
-      </div></div>`;
+      </div>
+      <button class="arch-open" data-act="arch-month" data-m="${m}"><span>📅 ${T('Записи по дням', 'Wpisy według dni')}</span><small>${archCount(m)}${archEditable(m) ? T(' · можно исправить', ' · można poprawić') : ''}</small><i aria-hidden="true">›</i></button></div>`;
   }).join('') || `<div class="empty"><b>${T('Пока пусто', 'Na razie pusto')}</b>${T('Итоги появятся, когда начнёшь записывать смены.', 'Podsumowania pojawią się, gdy zaczniesz zapisywać zmiany.')}</div>`;
+}
+
+// ── архив по дням ──
+// Месяц открывается списком дней; день — записями: станция, штуки, часы, время.
+// Текущий и прошлый месяц можно исправить: поменять, удалить, дописать.
+// Старше — только смотреть. Если на телефоне от месяца остался только итог
+// (записи удалялись до этого обновления), берём свои записи с сервера.
+const archEditable = mk => { const cm = C.monthKey(new Date()); return mk <= cm && mk >= C.addMonths(cm, -1); };
+const monthEntries = mk => DB.entries.filter(e => e.shiftDate.slice(0, 7) === mk);
+function archCount(mk) {
+  const es = monthEntries(mk), n = new Set(es.map(e => e.shiftDate)).size;
+  return n ? `${n} ${P(n, 'день|дня|дней', 'dzień|dni|dni')}, ${es.length} ${P(es.length, 'запись|записи|записей', 'wpis|wpisy|wpisów')}` : DB.archive[mk]?.shifts ? T('дни загрузятся с сервера', 'dni pobiorą się z serwera') : T('нет записей', 'brak wpisów');
+}
+// Записи месяца поменялись: итог в архиве, рейтинг и записи на сервере — за тот же месяц.
+function entriesChanged(mk) {
+  if (mk < C.monthKey(new Date())) DB.archive[mk] = C.monthSnapshot(DB.entries, mk);
+  save(); pushRank(mk);
+}
+// Свои записи месяца с сервера. Только если на телефоне их нет — иначе телефон главный.
+async function archFetch(mk) {
+  STATE.archGot = STATE.archGot || {};
+  if (monthEntries(mk).length || STATE.archGot[mk] === 'ok') return 'ok';
+  if (!STATE.verified) return 'off';
+  try {
+    const j = await api('peaks_mine', { month: mk });
+    const ids = new Set(DB.entries.map(e => e.id));
+    (Array.isArray(j.entries) ? j.entries : []).forEach(x => {
+      const id = Number(x.id), h = Number(x.hours), p = Math.round(Number(x.peaks));
+      if (!Number.isSafeInteger(id) || ids.has(id) || !C.ST[x.station] || !RE_DAY.test(x.day) || x.day.slice(0, 7) !== mk || !(p > 0 && p <= 100000) || !(h > 0 && h <= 24)) return;
+      ids.add(id);
+      DB.entries.push({ id, station: x.station, shiftDate: x.day, peaks: p, hours: h, from: RE_HM.test(x.from) ? x.from : '', to: RE_HM.test(x.to) ? x.to : '', addedAt: RE_HM.test(x.added) ? x.added : '' });
+    });
+    if (monthEntries(mk).length && mk < C.monthKey(new Date())) DB.archive[mk] = C.monthSnapshot(DB.entries, mk);
+    save(); STATE.archGot[mk] = 'ok'; return 'ok';
+  } catch { return 'err'; }
+}
+// Править прошлый месяц можно, только когда его записи есть на телефоне или
+// сервер ответил: иначе отправка месяца затёрла бы на сервере то, чего телефон не видел.
+const archCanEdit = mk => archEditable(mk) && (monthEntries(mk).length > 0 || mk === C.monthKey(new Date()) || STATE.archGot?.[mk] === 'ok');
+
+async function archMonth(mk) {
+  STATE.archMk = mk;
+  const draw = (note = '') => {
+    const es = monthEntries(mk), by = {};
+    es.forEach(e => (by[e.shiftDate] = by[e.shiftDate] || []).push(e));
+    const days = Object.keys(by).sort(), t = monthStats(mk), can = archCanEdit(mk), hU = T('ч', 'h'), sU = T('шт', 'szt.');
+    sheet(`<h3>${mLabel(mk)}</h3>
+      <div class="ms-grid">
+        <div class="ms-c"><span>📦 ${T('Пики', 'Piki')}</span><b>${t.peaks ? int(t.peaks) : '—'}</b><small>${t.peaks ? `${T('темп', 'tempo')} ${h1(t.ppc)}` : ''}</small></div>
+        <div class="ms-c"><span>🗓 ${T('Дней', 'Dni')}</span><b>${days.length || '—'}</b><small>${es.length ? `${h1(es.reduce((s, e) => s + e.hours, 0))} ${hU}` : ''}</small></div>
+        <div class="ms-c"><span>⭐ ${T('Премия', 'Premia')}</span><b>${t.premium ? money(t.premium) : '—'}</b><small>×${fx(t.pf)}</small></div>
+      </div>
+      ${note}
+      ${days.length ? `<div class="arch-days">${days.map(d => { const l = by[d]; return `<button class="strow arch-day" data-act="arch-day" data-d="${d}">
+          <span class="arch-dn"><b>${+d.slice(8)}</b><small>${WD[new Date(+d.slice(0, 4), +d.slice(5, 7) - 1, +d.slice(8)).getDay()]}</small></span>
+          <span class="strow-b"><span class="arch-tags">${[...new Set(l.map(e => e.station))].map(k => `<span class="st-tag" style="background:${C.ST[k].col}">${C.ST[k].name}</span>`).join('')}</span>
+            <small>${int(l.reduce((s, e) => s + e.peaks, 0))} ${sU}, ${h1(l.reduce((s, e) => s + e.hours, 0))} ${hU}${l.some(e => e.src === 'sheet') ? T(', из таблицы', ', z tabeli') : ''}</small></span><i class="arch-go" aria-hidden="true">›</i></button>`; }).join('')}</div>`
+        : `<p class="hint">${DB.archive[mk] ? T('Записей по дням за этот месяц нет — сохранился только итог.', 'Brak wpisów według dni za ten miesiąc — zachowało się tylko podsumowanie.') : T('За этот месяц записей нет.', 'Brak wpisów za ten miesiąc.')}</p>`}
+      <div class="stack">${can ? `<button class="btn btn-acc btn-wide" data-act="arch-edit" data-m="${mk}">+ ${T('Дописать день', 'Dopisz dzień')}</button>` : ''}
+        <button class="btn btn-ghost btn-wide" data-act="sheet-close">${T('Закрыть', 'Zamknij')}</button></div>
+      <p class="hint">${can ? T('Нажми на день — увидишь станции и сможешь исправить. Премия, итоги и рейтинг за месяц пересчитаются.', 'Kliknij dzień — zobaczysz stanowiska i poprawisz. Premia, podsumowanie i ranking za miesiąc się przeliczą.')
+        : archEditable(mk) ? T('Исправить можно, когда трекер подтверждён и есть связь: сначала заберём записи с сервера.', 'Poprawić można, gdy tracker jest potwierdzony i jest internet: najpierw pobierzemy wpisy z serwera.')
+        : T('Исправлять можно текущий и прошлый месяц, этот — только смотреть.', 'Poprawiać można bieżący i poprzedni miesiąc, ten — tylko podgląd.')}</p>`);
+  };
+  if (!monthEntries(mk).length && (DB.archive[mk] || archEditable(mk)) && STATE.archGot?.[mk] !== 'ok') {
+    draw(`<p class="hint">${T('Ищу свои записи на сервере…', 'Szukam swoich wpisów na serwerze…')}</p>`);
+    const r = await archFetch(mk);
+    if (STATE.archMk !== mk || $('sheet-bg').hidden) return;
+    draw(r === 'err' ? `<p class="hint bad">${T('Сервер не ответил — попробуй позже.', 'Serwer nie odpowiedział — spróbuj później.')}</p>` : '');
+  } else draw();
+}
+
+function archDay(d) {
+  const mk = d.slice(0, 7), es = DB.entries.filter(e => e.shiftDate === d), can = archCanEdit(mk), hU = T('ч', 'h'), sU = T('шт', 'szt.');
+  sheet(`<button class="link arch-back" data-act="arch-month" data-m="${mk}">‹ ${mLabel(mk)}</button>
+    <h3>${esc(dayName(d))}</h3>
+    ${es.length ? `<div class="day">${es.map(e => { const c = C.calc(e.station, e.peaks, e.hours); return `<div class="ent"><span class="st-tag" style="background:${C.ST[e.station].col}">${C.ST[e.station].name}</span>
+        <span class="ent-b"><b>${int(e.peaks)}</b>${sU}, ${h1(e.hours)} ${hU}${e.from ? `, ${e.from}–${e.to}` : ''}<br>${esc(C.ST[e.station].full)} · ${T('темп', 'tempo')} ${h1(c.pph)} · ${T('сверх нормы', 'ponad normę')} ${int(c.above)}${e.src === 'sheet' ? ` · ${T('из таблицы', 'z tabeli')}` : ''}</span>
+        ${can ? `<button class="x arch-ed" data-act="arch-edit" data-id="${e.id}" aria-label="${T('Изменить', 'Zmień')}">✎</button><button class="x" data-act="arch-del" data-id="${e.id}" aria-label="${T('Удалить запись', 'Usuń wpis')}">×</button>` : ''}</div>`; }).join('')}</div>`
+      : `<p class="hint">${T('Записей за этот день нет.', 'Brak wpisów za ten dzień.')}</p>`}
+    <div class="stack">${can ? `<button class="btn btn-acc btn-wide" data-act="arch-edit" data-d="${d}">+ ${T('Добавить станцию в этот день', 'Dodaj stanowisko w tym dniu')}</button>` : ''}
+      <button class="btn btn-ghost btn-wide" data-act="arch-month" data-m="${mk}">${T('К месяцу', 'Do miesiąca')}</button></div>`);
+}
+
+// Форма записи: изменить (id) или новая (день или весь месяц на выбор).
+function archEdit(o) {
+  const e = o.id ? DB.entries.find(x => x.id === +o.id) : null;
+  const mk = e ? e.shiftDate.slice(0, 7) : o.d ? o.d.slice(0, 7) : o.m;
+  if (!mk || !archCanEdit(mk)) return;
+  const today = C.iso(new Date()), last = `${mk}-${String(C.daysInMonth(mk)).padStart(2, '0')}`;
+  const day = e ? e.shiftDate : o.d || (today.slice(0, 7) === mk ? today : last);
+  const stSel = e ? e.station : STATE.curSt;
+  STATE.archForm = { id: e ? e.id : 0, mk };
+  sheet(`<button class="link arch-back" data-act="${e || o.d ? 'arch-day' : 'arch-month'}" data-d="${day}" data-m="${mk}">‹ ${T('Назад', 'Wstecz')}</button>
+    <h3>${e ? T('Исправить запись', 'Popraw wpis') : T('Новая запись', 'Nowy wpis')}</h3>
+    <div class="arch-form">
+      <label class="field"><span>${T('День смены', 'Dzień zmiany')}</span><input class="in" type="date" id="ae-d" value="${day}" min="${mk}-01" max="${last < today ? last : today}"></label>
+      <label class="field"><span>${T('Станция', 'Stanowisko')}</span><select class="in" id="ae-st">${Object.keys(C.ST).map(k => `<option value="${k}"${k === stSel ? ' selected' : ''}>${C.ST[k].name} — ${esc(C.ST[k].full)}</option>`).join('')}</select></label>
+      <div class="grid2">
+        <label class="field"><span>${T('Пики, штук', 'Piki, sztuk')}</span><input class="in" type="number" inputmode="numeric" min="1" max="100000" id="ae-p" value="${e ? e.peaks : ''}" placeholder="380"></label>
+        <label class="field"><span>${T('Часов', 'Godzin')}</span><input class="in" type="text" inputmode="decimal" maxlength="5" id="ae-h" value="${e ? String(e.hours).replace('.', ',') : ''}" placeholder="7,5"></label>
+      </div>
+      <div class="grid2">
+        <label class="field"><span>${T('Начало (необязательно)', 'Początek (opcjonalnie)')}</span><input class="in" type="time" id="ae-f" value="${e ? e.from : ''}"></label>
+        <label class="field"><span>${T('Конец', 'Koniec')}</span><input class="in" type="time" id="ae-o" value="${e ? e.to : ''}"></label>
+      </div>
+      <p class="hint bad" id="ae-err" hidden></p>
+    </div>
+    <div class="stack"><button class="btn btn-acc btn-wide" data-act="arch-save">${T('Сохранить', 'Zapisz')}</button></div>`);
+}
+function archSave() {
+  const f = STATE.archForm; if (!f || !archCanEdit(f.mk)) return;
+  const err = t => { const el = $('ae-err'); el.textContent = t; el.hidden = false; haptic.err(); };
+  const d = $('ae-d').value, st = $('ae-st').value, p = Math.round(Number($('ae-p').value)), h = qaHours($('ae-h').value);
+  const from = $('ae-f').value, to = $('ae-o').value, today = C.iso(new Date());
+  if (!RE_DAY.test(d) || d.slice(0, 7) !== f.mk || d > today) { const mi = `${MONTHS_IN[+f.mk.slice(5) - 1]} ${f.mk.slice(0, 4)}`; return err(T(`Дата — только в ${mi} и не в будущем`, `Data — tylko w ${mi} i nie w przyszłości`)); }
+  if (!C.ST[st]) return err(T('Выбери станцию', 'Wybierz stanowisko'));
+  if (!(p > 0 && p <= 100000)) return err(T('Пики: от 1 до 100 000', 'Piki: od 1 do 100 000'));
+  if (!(h > 0 && h <= 16)) return err(T('Часы: больше 0 и до 16, например 7,5', 'Godziny: więcej niż 0 i do 16, np. 7,5'));
+  const both = RE_HM.test(from) && RE_HM.test(to);
+  if ((from || to) && !both) return err(T('Впиши и начало, и конец — или оставь оба пустыми', 'Wpisz początek i koniec — albo zostaw oba puste'));
+  const next = { station: st, shiftDate: d, peaks: p, hours: Math.round(h * 100) / 100, from: both ? from : '', to: both ? to : '' };
+  if (f.id) {
+    const i = DB.entries.findIndex(x => x.id === f.id); if (i < 0) return closeSheet();
+    const was = DB.entries[i]; DB.entries[i] = { ...was, ...next }; delete DB.entries[i].src;     // исправлено руками — уже не «из таблицы»
+  } else {
+    let id = Date.now(); while (DB.entries.some(x => x.id === id)) id++;
+    DB.entries.push({ id, ...next, addedAt: new Date().toTimeString().slice(0, 5) });
+  }
+  entriesChanged(f.mk); haptic.ok(); STATE.archForm = null;
+  toast(T('Сохранено — премия за месяц пересчитана', 'Zapisano — premia za miesiąc przeliczona'));
+  renderAll(); archDay(d);
 }
 
 function renderRates() {
@@ -2322,7 +2512,8 @@ const ACT = {
   'qa-day': el => { qa.mode = 'custom'; qa.day = el.dataset.v; qa.ok = ''; haptic.pick(); renderForm(); },
   'qa-save': () => qaSave(),
   'del-entry': el => confirmSheet(T('Удалить запись?', 'Usunąć wpis?'), T('Премия за месяц пересчитается.', 'Premia za miesiąc się przeliczy.'), T('Удалить', 'Usuń'), () => {
-    DB.entries = DB.entries.filter(e => e.id !== +el.dataset.id); save(); renderPeaks(); pushRank(); toast(T('Запись удалена', 'Wpis usunięty')); }),
+    const e = DB.entries.find(x => x.id === +el.dataset.id); DB.entries = DB.entries.filter(x => x.id !== +el.dataset.id);
+    save(); renderPeaks(); if (e) entriesChanged(e.shiftDate.slice(0, 7)); toast(T('Запись удалена', 'Wpis usunięty')); }),
   'team-sheet': () => { go('sched'); STATE.schedTab = 'cal'; renderSched(); document.getElementById('team-pick').scrollIntoView({ behavior: REDUCED ? 'auto' : 'smooth', block: 'center' }); },
   'team': el => { DB.team = el.dataset.v; const g = teamMeta(DB.team).groups; if (!g.includes(DB.group)) DB.group = g[0]; DB.teamAt = Date.now(); save(); applyTheme(); haptic.ok(); renderHeader(); renderSched(); pushProfile(); pushRank(); },
   'group': el => { DB.group = el.dataset.v; DB.teamAt = Date.now(); save(); haptic.pick(); renderHeader(); renderSched(); pushProfile(); pushRank(); },
@@ -2423,6 +2614,16 @@ const ACT = {
     DB.ui.open = on ? [...new Set([...DB.ui.open, k])] : DB.ui.open.filter(x => x !== k); save();
   },
   'zoom': el => { const z = +el.dataset.v; if (!ZOOMS.includes(z)) return; DB.ui.zoom = z; save(); haptic.pick(); applyZoom(); renderProfile(); },
+  'arch-month': el => { haptic.pick(); archMonth(el.dataset.m); },
+  'arch-day': el => { haptic.pick(); archDay(el.dataset.d); },
+  'arch-edit': el => { haptic.pick(); archEdit({ id: el.dataset.id, d: el.dataset.d, m: el.dataset.m }); },
+  'arch-save': () => archSave(),
+  'arch-del': el => { const e = DB.entries.find(x => x.id === +el.dataset.id); if (!e || !archCanEdit(e.shiftDate.slice(0, 7))) return;
+    confirmSheet(T('Удалить запись?', 'Usunąć wpis?'), `${C.ST[e.station].name}, ${int(e.peaks)} ${T('шт', 'szt.')} · ${dayName(e.shiftDate)}. ${T('Премия за месяц пересчитается.', 'Premia za miesiąc się przeliczy.')}`, T('Удалить', 'Usuń'), () => {
+      DB.entries = DB.entries.filter(x => x.id !== e.id); entriesChanged(e.shiftDate.slice(0, 7)); renderAll(); toast(T('Запись удалена', 'Wpis usunięty')); setTimeout(() => archDay(e.shiftDate), 260); }); },
+  'rank-team': el => { STATE.rankTeam = el.dataset.v; haptic.pick(); renderRating(); },
+  'open-tg': el => { const v = el.dataset.u; if (!/^[A-Za-z0-9_]{4,40}$/.test(v)) return; const u = `https://t.me/${v}`; TG?.openTelegramLink ? TG.openTelegramLink(u) : window.open(u, '_blank', 'noopener'); },
+  'copy-txt': el => { const v = el.dataset.v; navigator.clipboard?.writeText(v).then(() => toast(T('Скопировано', 'Skopiowano')), () => toast(v)); },
   'rank-who': el => { const x = (STATE.rankRows || [])[+el.dataset.i]; if (x) { haptic.pick(); rankWho(x); } },
   'ind-open': () => { haptic.pick(); indSheet(indMonthDefault()); loadIndStats(); },
   'ind-month': el => { haptic.pick(); indSheet(el.dataset.v); },

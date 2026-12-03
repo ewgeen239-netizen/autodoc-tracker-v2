@@ -263,4 +263,36 @@ await t('чужие записи и админка: обычный пользо�
   await post({ initData: initData({ id: 899 }), action: 'box_mine', uid: '42' });
   assert.ok(calls.some(c => /feedback\?uid=eq\.899&/.test(c.url)) && !calls.some(c => /uid=eq\.42/.test(c.url)));
 });
+await t('rank_who: не админ — 403; админу — кто это по pub, без лишних запросов', async () => {
+  const real = globalThis.fetch, seen = [];
+  const month = new Date().toISOString().slice(0, 7);
+  globalThis.fetch = async (url) => {
+    url = String(url); seen.push(url);
+    const J = v => new Response(JSON.stringify(v), { status: 200 });
+    if (url.includes('/admins?')) return J([{ uid: '42' }]);
+    if (url.includes('/leaderboard?pub=eq.')) return J([{ uid: '555', name: 'Ola', bonus: 120, peaks: 900, st: {} }]);
+    if (url.includes('/bot_users?')) return J([{ name: 'Ola K', username: 'ola_k', warehouse: 'm13', team: 'dark', grp: 'D', active: true }]);
+    if (url.includes('/leaderboard?uid=eq.555')) return J([{ month, bonus: 120 }]);
+    if (url.includes('/peaks?uid=eq.555')) return J([{ day: month + '-02', station: 'os', peaks: 400, hours: 8 }]);
+    return J([]);
+  };
+  try {
+    assert.equal((await post({ initData: initData({ id: 901 }), action: 'rank_who', month, pub: '0123456789abcdef' })).status, 403);
+    assert.ok(!seen.some(u => u.includes('/leaderboard?pub=')), 'не админ не трогает рейтинг');
+    await new Promise(r => setTimeout(r, 1010));
+    const admin = initData({ id: 42, first_name: 'Boss' });
+    assert.equal((await post({ initData: admin, action: 'rank_who', month, pub: "x' or 1=1" })).status, 422);
+    await new Promise(r => setTimeout(r, 1010));
+    const j = await (await post({ initData: admin, action: 'rank_who', month, pub: '0123456789abcdef' })).json();
+    assert.equal(j.uid, '555'); assert.equal(j.user.username, 'ola_k'); assert.equal(j.row.uid, undefined);
+    assert.equal(j.entries.length, 1); assert.equal(j.months.length, 1);
+  } finally { globalThis.fetch = real; }
+});
+await t('peaks_mine: только свои записи, uid из подписи', async () => {
+  calls.length = 0;
+  const r = await post({ initData: initData({ id: 902 }), action: 'peaks_mine', month: new Date().toISOString().slice(0, 7), uid: '42' });
+  assert.equal(r.status, 200);
+  assert.ok(calls.some(c => /peaks\?uid=eq\.902&/.test(c.url)) && !calls.some(c => /uid=eq\.42/.test(c.url)));
+  assert.equal((await post({ initData: initData({ id: 903 }), action: 'peaks_mine', month: '1999-01' })).status, 400);
+});
 console.log(`\n${n} проверок пройдено`);
