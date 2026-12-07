@@ -49,6 +49,22 @@ class Schedule(unittest.TestCase):
         self.assertEqual(a["2026-11-30"], "06:00:00")
         self.assertNotIn("2026-11-30", d)
 
+    def test_december_orange_green(self):
+        def days(team, g):
+            return {r["day"][-2:]: r["starts"][:2] for r in SH.gen_shifts(SCHED, 1, team, g, "2026-12")}
+        oa, od, ga, gd = days("orange", "A"), days("orange", "D"), days("green", "A"), days("green", "D")
+        self.assertEqual([len(x) for x in (oa, od, ga, gd)], [20, 20, 20, 20])
+        self.assertNotIn("23", oa)
+        self.assertEqual(od["23"], "14")
+        self.assertNotIn("28", od)
+        self.assertEqual(oa["28"], "06")
+        self.assertEqual(od["19"], "06")
+        self.assertNotIn("19", ga)
+        self.assertNotIn("31", gd)
+        self.assertEqual(gd["12"], "06")
+        for x in (oa, od, ga, gd):
+            self.assertFalse({"24", "25", "26"} & set(x))
+
     def test_green_november(self):
         a = {r["day"]: r["starts"] for r in SH.gen_shifts(SCHED, 1, "green", "A", "2026-11")}
         f = {r["day"]: r["starts"] for r in SH.gen_shifts(SCHED, 1, "green", "F", "2026-11")}
