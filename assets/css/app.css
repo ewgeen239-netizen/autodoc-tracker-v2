@@ -338,6 +338,7 @@ input.in{height:46px}
 .cd.e{background:none;box-shadow:none}
 .cal-legend{display:flex;flex-wrap:wrap;gap:6px 14px;margin-top:12px;color:var(--sub);font-size:12.5px}
 .cal-legend i{display:inline-block;width:10px;height:10px;border-radius:3px;margin-right:5px;vertical-align:-1px}
+.cal-plain{flex-basis:100%;color:var(--text)}
 .cal-none{grid-column:1/-1;padding:26px 8px;text-align:center;color:var(--sub)}
 .bus-b{display:flex;gap:12px;align-items:center;width:100%;text-align:left}
 .bus-c{width:12px;align-self:stretch;border-radius:4px;flex:none}

@@ -6,7 +6,7 @@
 'use strict';
 
 const C = window.Core, CFG = window.APP_CONFIG;
-const APP_VERSION = '20261203.2041';                                  // ставит tools/bump_version.py
+const APP_VERSION = '20261209.0517';                                  // ставит tools/bump_version.py
 // Скрипт Telegram создаёт WebApp и в обычном браузере — тогда это пустышка
 // версии 6.0. Работаем с ним только внутри Telegram, где есть подписанный initData.
 const TG_RAW = window.Telegram && window.Telegram.WebApp;
@@ -946,7 +946,7 @@ function renderSched() {
 function renderCal() {
   const y = STATE.calY, m = STATE.calM, mk = `${y}-${String(m + 1).padStart(2, '0')}`;
   $('cal-title').textContent = mLabel(mk);
-  const p = plan(mk), dim = C.daysInMonth(mk), today = C.iso(new Date());
+  const p = plan(mk) || C.plainPlan(mk), dim = C.daysInMonth(mk), today = C.iso(new Date());
   const dows = DB.ws === 'mon' ? [...WD.slice(1), WD[0]] : WD;
   let h = dows.map(d => `<div class="dow">${d}</div>`).join('');
   if (!p) { $('cal-grid').innerHTML = h + `<div class="cal-none">${DB.team === 'green' ? T('График GREEN ещё не внесён. Как только появится — смены и оповещения включатся сами.', 'Grafik GREEN nie jest jeszcze dodany. Gdy się pojawi, zmiany i powiadomienia włączą się same.') : T('На этот месяц графика нет.', 'Na ten miesiąc nie ma grafiku.')}</div>`; $('cal-legend').innerHTML = ''; return; }
@@ -967,7 +967,7 @@ function renderCal() {
     h += `<button class="${cls}" data-act="day" data-d="${d}" aria-label="${d} ${MONTHS_GEN[m]}${sub ? ', ' + sub : ''}${pay ? T(', зарплата', ', wypłata') : ''}">${d}${sub ? `<small>${sub}</small>` : ''}${ovtDays[d] ? '<span class="dot"></span>' : ''}${pay ? `<span class="payc${pay === 'got' ? ' got' : ''}">zł</span>` : ''}</button>`;
   }
   $('cal-grid').innerHTML = h;
-  $('cal-legend').innerHTML = `<span><i style="background:var(--acc)"></i>${T('смена', 'zmiana')} ${work}</span><span><i style="background:var(--bad)"></i>${T('праздник', 'święto')} ${hol}</span><span><i style="background:#B07CF2"></i>${T('отпуск', 'urlop')} ${url}</span>${abs ? `<span><i style="background:repeating-linear-gradient(-45deg,var(--warn) 0 2px,transparent 2px 4px);box-shadow:inset 0 0 0 1px var(--warn)"></i>${T('пропуск', 'nieobecność')} ${abs}</span>` : ''}<span><i style="background:var(--kraft)"></i>${T('сверхурочные', 'nadgodziny')}</span>${pays.label ? `<span><i class="lg-pay"></i>${esc(pays.label)}</span>` : ''}`;
+  $('cal-legend').innerHTML = `${p.plain ? `<span class="cal-plain">${T('Графика на этот месяц ещё нет — обычный календарь. Смены появятся, когда график внесут.', 'Grafiku na ten miesiąc jeszcze nie ma — zwykły kalendarz. Zmiany pojawią się po dodaniu grafiku.')}</span>` : `<span><i style="background:var(--acc)"></i>${T('смена', 'zmiana')} ${work}</span>`}<span><i style="background:var(--bad)"></i>${T('праздник', 'święto')} ${hol}</span><span><i style="background:#B07CF2"></i>${T('отпуск', 'urlop')} ${url}</span>${abs ? `<span><i style="background:repeating-linear-gradient(-45deg,var(--warn) 0 2px,transparent 2px 4px);box-shadow:inset 0 0 0 1px var(--warn)"></i>${T('пропуск', 'nieobecność')} ${abs}</span>` : ''}<span><i style="background:var(--kraft)"></i>${T('сверхурочные', 'nadgodziny')}</span>${pays.label ? `<span><i class="lg-pay"></i>${esc(pays.label)}</span>` : ''}`;
 }
 
 // Зарплата за прошлый месяц в календаре месяца mk: пришла или прогноз.
@@ -997,11 +997,11 @@ function payLine(mk, d) {
 
 function daySheet(d) {
   const mk = `${STATE.calY}-${String(STATE.calM + 1).padStart(2, '0')}`, day = `${mk}-${String(d).padStart(2, '0')}`;
-  const p = plan(mk), span = p && p.days[d], hol = p && p.holidays[String(d)], isU = DB.urlop[mk]?.[d], isA = DB.absent[mk]?.[d];
+  const p = plan(mk) || C.plainPlan(mk), span = p && p.days[d], hol = p && p.holidays[String(d)], isU = DB.urlop[mk]?.[d], isA = DB.absent[mk]?.[d];
   const ov = DB.ovt.filter(o => o.date === day);
   const absN = Object.keys(DB.absent[mk] || {}).length;
   sheet(`<h3>${esc(dayName(day))}</h3>
-    <p>${hol ? `${T('Праздник', 'Święto')}: ${esc(hol)}` : span ? `${T('Смена', 'Zmiana')} ${p.label} ${span.from}–${span.to}` : T('Выходной по графику', 'Wolne według grafiku')}${isU ? T('. Отмечен отпуск.', '. Zaznaczony urlop.') : ''}${isA ? T('. Отмечен пропуск.', '. Zaznaczona nieobecność.') : ''}</p>
+    <p>${hol ? `${T('Праздник', 'Święto')}: ${esc(hol)}` : span ? `${T('Смена', 'Zmiana')} ${p.label} ${span.from}–${span.to}` : p && p.plain ? T('Графика на этот месяц ещё нет.', 'Grafiku na ten miesiąc jeszcze nie ma.') : T('Выходной по графику', 'Wolne według grafiku')}${isU ? T('. Отмечен отпуск.', '. Zaznaczony urlop.') : ''}${isA ? T('. Отмечен пропуск.', '. Zaznaczona nieobecność.') : ''}</p>
     ${payLine(mk, d)}
     <div class="grid2">
       <button class="btn ${isU ? 'btn-ghost' : 'btn-acc'}" data-act="urlop" data-day="${day}">${isU ? T('Снять отпуск', 'Usuń urlop') : T('Отпуск', 'Urlop')}</button>

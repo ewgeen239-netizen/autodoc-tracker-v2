@@ -49,6 +49,15 @@ class Schedule(unittest.TestCase):
         self.assertEqual(a["2026-11-30"], "06:00:00")
         self.assertNotIn("2026-11-30", d)
 
+    def test_dark_january_2027(self):
+        a = {r["day"][-2:]: r for r in SH.gen_shifts(SCHED, 1, "dark", "A", "2027-01")}
+        c = {r["day"][-2:]: r for r in SH.gen_shifts(SCHED, 1, "dark", "C", "2027-01")}
+        self.assertEqual((len(a), len(c)), (19, 19))
+        self.assertEqual((a["10"]["starts"], a["10"]["ends"]), ("22:00:00", "06:00:00"))
+        self.assertNotIn("10", c)
+        self.assertEqual(sorted(set(c) - set(a)), ["08", "17", "22", "31"])
+        self.assertFalse({"01", "06"} & (set(a) | set(c)))
+
     def test_december_orange_green(self):
         def days(team, g):
             return {r["day"][-2:]: r["starts"][:2] for r in SH.gen_shifts(SCHED, 1, team, g, "2026-12")}

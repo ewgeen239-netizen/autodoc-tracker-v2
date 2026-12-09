@@ -192,6 +192,19 @@ t('график из schedule.json', () => {
   assert.equal(g.holidays[11], 'Święto Niepodległości');
 });
 
+t('обычный календарь без графика до конца 2027', () => {
+  const sched = JSON.parse(readFileSync(new URL('../schedule.json', import.meta.url)));
+  assert.equal(C.monthPlan(sched, 'orange', 'A', '2027-01'), null);
+  const p = C.plainPlan('2027-01');
+  assert.equal(p.plain, true);
+  assert.deepEqual(p.days, {});
+  assert.deepEqual(p.holidays, { 1: 'Nowy Rok', 6: 'Trzech Króli' });
+  assert.deepEqual(C.plainPlan('2027-03').holidays, { 28: 'Wielkanoc', 29: 'Poniedziałek Wielkanocny' });
+  assert.equal(C.plainPlan('2027-05').holidays[27], 'Boże Ciało');
+  assert.equal(C.plainPlan('2027-12').holidays[24], 'Wigilia');
+  assert.equal(C.plainPlan('2028-01'), null);
+});
+
 t('дополнительные станции: PI, OP, HR по штукам, ZK — за час', () => {
   assert.deepEqual(Object.keys(C.ST).filter(k => C.ST[k].extra), ['pi', 'op', 'hr', 'dp', 'rod', 'pod', 'zk']);
   assert.equal(C.calc('dp', 1600, 8).rate, .07);              // темп 200 → 197–208

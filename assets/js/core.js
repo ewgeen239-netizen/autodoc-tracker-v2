@@ -180,6 +180,25 @@
     if (y >= 2025) fixed.push('12-24');                  // Wigilia — wolna od 2025
     return new Set([...fixed.map(md => `${y}-${md}`), iso(e), plus(1), plus(49), plus(60)]);
   }
+  // Названия праздников — для обычного календаря, когда графика на месяц нет.
+  const PL_HOL = { '01-01': 'Nowy Rok', '01-06': 'Trzech Króli', '05-01': 'Święto Pracy', '05-03': 'Święto Konstytucji 3 Maja',
+    '08-15': 'Wniebowzięcie NMP', '11-01': 'Wszystkich Świętych', '11-11': 'Święto Niepodległości', '12-24': 'Wigilia',
+    '12-25': 'Boże Narodzenie', '12-26': 'Boże Narodzenie' };
+  function plHolidayNames(y) {
+    const e = easter(y), plus = n => iso(new Date(y, e.getMonth(), e.getDate() + n)), out = {};
+    plHolidays(y).forEach(day => { out[day] = PL_HOL[day.slice(5)] || ''; });
+    out[iso(e)] = 'Wielkanoc'; out[plus(1)] = 'Poniedziałek Wielkanocny';
+    out[plus(49)] = 'Zielone Świątki'; out[plus(60)] = 'Boże Ciało';
+    return out;
+  }
+  // Обычный календарь без смен — для месяцев без графика, до конца PLAIN_UNTIL.
+  const PLAIN_UNTIL = '2027-12';
+  function plainPlan(mk) {
+    if (!/^\d{4}-\d{2}$/.test(mk) || mk > PLAIN_UNTIL) return null;
+    const names = plHolidayNames(+mk.slice(0, 4)), holidays = {};
+    Object.keys(names).filter(day => day.slice(0, 7) === mk).forEach(day => { holidays[String(+day.slice(8))] = names[day]; });
+    return { days: {}, holidays, label: '', plain: true };
+  }
   // Wymiar czasu pracy: 8 ч × (будни − праздники в будни − праздники в субботу).
   function nominalHours(mk) {
     const [y, m] = mk.split('-').map(Number), hol = plHolidays(y);
@@ -809,7 +828,7 @@
     slipCheck, isWorkday, payDeadline, payday, setLang,
     iso, monthKey, addDays, addMonths, hmMin, daysInMonth,
     SHIFT_CUT_H, shiftDayFrom, shiftToday, shiftYest, shiftBounds, startedShiftDay, minutesBetween, nightMinutes,
-    parseSpan, monthPlan, easter, plHolidays, nominalHours, holidayNow,
+    parseSpan, monthPlan, easter, plHolidays, plHolidayNames, plainPlan, PLAIN_UNTIL, nominalHours, holidayNow,
     TAX, minWage, salary, ATTENDANCE, premiumFactor, urlopAverage, variableOf, urlopWindow, youngStatus, PAY_DAY, walletMonth, walletUntil, daysLeft,
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = Core;
