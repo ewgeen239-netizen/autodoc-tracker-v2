@@ -194,7 +194,7 @@ t('график из schedule.json', () => {
 
 t('обычный календарь без графика до конца 2027', () => {
   const sched = JSON.parse(readFileSync(new URL('../schedule.json', import.meta.url)));
-  assert.equal(C.monthPlan(sched, 'orange', 'A', '2027-01'), null);
+  assert.equal(C.monthPlan(sched, 'green', 'A', '2027-01'), null);
   const p = C.plainPlan('2027-01');
   assert.equal(p.plain, true);
   assert.deepEqual(p.days, {});
