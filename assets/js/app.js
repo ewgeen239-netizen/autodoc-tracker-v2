@@ -6,7 +6,7 @@
 'use strict';
 
 const C = window.Core, CFG = window.APP_CONFIG;
-const APP_VERSION = '20261209.0517';                                  // ставит tools/bump_version.py
+const APP_VERSION = '20261218.0626';                                  // ставит tools/bump_version.py
 // Скрипт Telegram создаёт WebApp и в обычном браузере — тогда это пустышка
 // версии 6.0. Работаем с ним только внутри Telegram, где есть подписанный initData.
 const TG_RAW = window.Telegram && window.Telegram.WebApp;
@@ -943,6 +943,9 @@ function renderSched() {
   renderNotify();
 }
 
+// Корона сверхурочных: сидит на верхнем краю клетки дня.
+const CROWN = '<svg viewBox="0 0 24 16" aria-hidden="true"><path d="M2.5 12.5 1 3.2l6 4.4L12 .8l5 6.8 6-4.4-1.5 9.3z"/><rect x="2.5" y="13.4" width="19" height="2.6" rx="1.2"/></svg>';
+
 function renderCal() {
   const y = STATE.calY, m = STATE.calM, mk = `${y}-${String(m + 1).padStart(2, '0')}`;
   $('cal-title').textContent = mLabel(mk);
@@ -953,7 +956,7 @@ function renderCal() {
   const first = new Date(y, m, 1).getDay(), off = DB.ws === 'mon' ? (first + 6) % 7 : first;
   for (let i = 0; i < off; i++) h += '<div class="cd e"></div>';
   const ovtDays = {}; DB.ovt.filter(o => o.date.slice(0, 7) === mk).forEach(o => { ovtDays[+o.date.slice(8)] = (ovtDays[+o.date.slice(8)] || 0) + o.hours; });
-  let work = 0, hol = 0, url = 0, abs = 0;
+  let work = 0, hol = 0, url = 0, abs = 0, ovDone = 0, ovPlan = 0;
   const pays = payMarks(mk);
   for (let d = 1; d <= dim; d++) {
     const day = `${mk}-${String(d).padStart(2, '0')}`, span = p.days[d], isU = DB.urlop[mk]?.[d], isA = DB.absent[mk]?.[d], isH = p.holidays[String(d)];
@@ -963,11 +966,15 @@ function renderCal() {
     else if (isH) { cls += ' h'; sub = 'święto'; hol++; }
     else if (span) { cls += ' w'; sub = `${span.from.slice(0, 2)}–${span.to.slice(0, 2)}`; work++; }
     if (day === today) cls += ' t'; else if (day < today) cls += ' past';
-    const pay = pays.days[d];
-    h += `<button class="${cls}" data-act="day" data-d="${d}" aria-label="${d} ${MONTHS_GEN[m]}${sub ? ', ' + sub : ''}${pay ? T(', зарплата', ', wypłata') : ''}">${d}${sub ? `<small>${sub}</small>` : ''}${ovtDays[d] ? '<span class="dot"></span>' : ''}${pay ? `<span class="payc${pay === 'got' ? ' got' : ''}">zł</span>` : ''}</button>`;
+    const pay = pays.days[d], ov = ovtDays[d], ovP = ov && day > today;
+    if (ov) { cls += ovP ? ' ov plan' : ' ov'; if (ovP) ovPlan += ov; else ovDone += ov; if (STATE.ovPop === day) cls += ' pop'; }
+    const ovA = ov ? (ovP ? T(`, запланированы сверхурочные ${h1(ov)} ч`, `, zaplanowane nadgodziny ${h1(ov)} h`) : T(`, сверхурочные ${h1(ov)} ч`, `, nadgodziny ${h1(ov)} h`)) : '';
+    h += `<button class="${cls}" data-act="day" data-d="${d}" aria-label="${d} ${MONTHS_GEN[m]}${sub ? ', ' + sub : ''}${ovA}${pay ? T(', зарплата', ', wypłata') : ''}">${d}${sub ? `<small>${sub}</small>` : ''}${ov ? `<span class="ovc">${CROWN}<b>${h1(ov)}</b></span>` : ''}${pay ? `<span class="payc${pay === 'got' ? ' got' : ''}">zł</span>` : ''}</button>`;
   }
   $('cal-grid').innerHTML = h;
-  $('cal-legend').innerHTML = `${p.plain ? `<span class="cal-plain">${T('Графика на этот месяц ещё нет — обычный календарь. Смены появятся, когда график внесут.', 'Grafiku na ten miesiąc jeszcze nie ma — zwykły kalendarz. Zmiany pojawią się po dodaniu grafiku.')}</span>` : `<span><i style="background:var(--acc)"></i>${T('смена', 'zmiana')} ${work}</span>`}<span><i style="background:var(--bad)"></i>${T('праздник', 'święto')} ${hol}</span><span><i style="background:#B07CF2"></i>${T('отпуск', 'urlop')} ${url}</span>${abs ? `<span><i style="background:repeating-linear-gradient(-45deg,var(--warn) 0 2px,transparent 2px 4px);box-shadow:inset 0 0 0 1px var(--warn)"></i>${T('пропуск', 'nieobecność')} ${abs}</span>` : ''}<span><i style="background:var(--kraft)"></i>${T('сверхурочные', 'nadgodziny')}</span>${pays.label ? `<span><i class="lg-pay"></i>${esc(pays.label)}</span>` : ''}`;
+  STATE.ovPop = null;
+  const hU = T('ч', 'h');
+  $('cal-legend').innerHTML = `${p.plain ? `<span class="cal-plain">${T('Графика на этот месяц ещё нет — обычный календарь. Смены появятся, когда график внесут.', 'Grafiku na ten miesiąc jeszcze nie ma — zwykły kalendarz. Zmiany pojawią się po dodaniu grafiku.')}</span>` : `<span><i style="background:var(--acc)"></i>${T('смена', 'zmiana')} ${work}</span>`}<span><i style="background:var(--bad)"></i>${T('праздник', 'święto')} ${hol}</span><span><i style="background:#B07CF2"></i>${T('отпуск', 'urlop')} ${url}</span>${abs ? `<span><i style="background:repeating-linear-gradient(-45deg,var(--warn) 0 2px,transparent 2px 4px);box-shadow:inset 0 0 0 1px var(--warn)"></i>${T('пропуск', 'nieobecność')} ${abs}</span>` : ''}<span><i class="lg-ov">${CROWN}</i>${T('сверхурочные', 'nadgodziny')}${ovDone ? ` ${h1(ovDone)} ${hU}` : ''}</span>${ovPlan ? `<span><i class="lg-ov plan">${CROWN}</i>${T('будут', 'będą')} ${h1(ovPlan)} ${hU}</span>` : ''}${pays.label ? `<span><i class="lg-pay"></i>${esc(pays.label)}</span>` : ''}`;
 }
 
 // Зарплата за прошлый месяц в календаре месяца mk: пришла или прогноз.
@@ -1008,7 +1015,7 @@ function daySheet(d) {
       ${span ? `<button class="btn ${isA ? 'btn-ghost' : 'btn-warn'}" data-act="absent" data-day="${day}">${isA ? T('Снять пропуск', 'Usuń nieobecność') : T('Пропуск', 'Nieobecność')}</button>` : '<span></span>'}
     </div>
     ${span ? `<p class="hint" style="margin-top:8px">${T(`Пропуск — смена не отработана без отпуска (L4, прогул). Без пропусков премия ×1,25, с одним ×0,80, с двумя и больше премии нет. Сейчас в месяце ${absN} → ×${fx(C.premiumFactor(absN))}.`, `Nieobecność — zmiana nieprzepracowana bez urlopu (L4, nieusprawiedliwiona). Bez nieobecności premia ×1,25, z jedną ×0,80, z dwiema i więcej premii brak. Teraz w miesiącu ${absN} → ×${fx(C.premiumFactor(absN))}.`)}</p>` : ''}
-    <div style="margin-top:16px;font:600 18px var(--f-num)">${T('Сверхурочные', 'Nadgodziny')}</div>
+    <div class="ov-h">${CROWN}<span>${T('Сверхурочные', 'Nadgodziny')}</span>${ov.length ? (day > C.iso(new Date()) ? `<small class="ov-st plan">${T('будут', 'będą')}</small>` : `<small class="ov-st">${T('добавлены', 'dodane')}</small>`) : ''}</div>
     ${ov.map(o => `<div class="ent"><span class="ent-b"><b>${h1(o.hours)} ${T('ч', 'h')}</b>+${o.pct}%${o.night ? T(', ночью', ', w nocy') : ''}</span><button class="x" data-act="del-ovt" data-id="${o.id}" aria-label="${T('Удалить', 'Usuń')}">×</button></div>`).join('')}
     <div class="grid2" style="margin-top:10px">
       <label class="field"><span>${T('Часов', 'Godzin')}</span><input class="in" type="number" inputmode="decimal" step="0.5" min="0.5" max="16" id="ov-h" placeholder="2"></label>
@@ -2526,7 +2533,7 @@ const ACT = {
   'ov-pct': el => { STATE.ovPct = +el.dataset.v; document.querySelectorAll('#ov-pct .chip').forEach(c => c.classList.toggle('on', c === el)); },
   'add-ovt': el => { const h = Number(String($('ov-h').value).replace(',', '.'));
     if (!(h > 0 && h <= 16)) { $('ov-h').focus(); haptic.err(); return; }
-    DB.ovt.push({ id: Date.now(), date: el.dataset.day, hours: h, pct: STATE.ovPct === 100 ? 100 : 50, night: $('ov-n').checked }); save(); haptic.ok(); closeSheet(); renderCal(); toast(T(`Добавлено ${h1(h)} ч сверхурочных`, `Dodano ${h1(h)} h nadgodzin`)); },
+    DB.ovt.push({ id: Date.now(), date: el.dataset.day, hours: h, pct: STATE.ovPct === 100 ? 100 : 50, night: $('ov-n').checked }); save(); haptic.ok(); closeSheet(); STATE.ovPop = el.dataset.day; renderCal(); toast(T(`Добавлено ${h1(h)} ч сверхурочных`, `Dodano ${h1(h)} h nadgodzin`)); },
   'del-ovt': el => { DB.ovt = DB.ovt.filter(o => o.id !== +el.dataset.id); save(); closeSheet(); renderCal(); },
   'notify': el => { DB.notify[el.dataset.k] = el.checked; save(); haptic.pick(); pushProfile();
     if (el.checked && tgv('6.9')) { try { TG.requestWriteAccess(); } catch {} } },

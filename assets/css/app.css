@@ -336,6 +336,27 @@ input.in{height:46px}
 .cd.past{opacity:.55}
 .cd .dot{position:absolute;top:4px;right:4px;width:6px;height:6px;border-radius:50%;background:var(--kraft)}
 .cd.e{background:none;box-shadow:none}
+/* сверхурочные: корона поверх клетки. Сплошная — добавлены (день прошёл или сегодня),
+   контурная с пунктирной рамкой — будут (день впереди) */
+.cal-grid{row-gap:9px}
+.cd.ov::after{content:'';position:absolute;inset:0;border-radius:inherit;border:1.5px solid var(--kraft);pointer-events:none}
+.cd.ov.plan::after{border-style:dashed}
+.cd.past.ov{opacity:.85}
+.cd .ovc{position:absolute;top:-8px;left:50%;transform:translateX(-50%);display:flex;align-items:center;gap:2px;height:14px;padding:0 4px 0 3px;
+  border-radius:7px;background:var(--kraft);color:var(--kraft-ink);font:700 10px/1 var(--f-num);white-space:nowrap;box-shadow:0 1px 3px rgba(0,0,0,.25);z-index:1}
+.cd .ovc svg{width:11px;height:8px;fill:currentColor;flex:none}
+.cd.plan .ovc{background:var(--card);color:var(--kraft);box-shadow:inset 0 0 0 1px var(--kraft)}
+.cd.plan .ovc svg{fill:none;stroke:currentColor;stroke-width:2.2;stroke-linejoin:round}
+.cd.ov .payc{top:auto;bottom:3px}
+.cd.pop .ovc{animation:crown-in .55s cubic-bezier(.3,1.6,.5,1) both}
+@keyframes crown-in{0%{transform:translate(-50%,-12px) scale(.4);opacity:0}100%{transform:translate(-50%,0) scale(1);opacity:1}}
+.cal-legend i.lg-ov{width:auto;height:auto;background:none;border-radius:0;color:var(--kraft);vertical-align:0}
+.cal-legend i.lg-ov svg{width:14px;height:10px;display:block;fill:currentColor}
+.cal-legend i.lg-ov.plan svg{fill:none;stroke:currentColor;stroke-width:2.2;stroke-linejoin:round}
+.ov-h{display:flex;align-items:center;gap:7px;margin-top:16px;font:600 18px var(--f-num)}
+.ov-h svg{width:19px;height:13px;fill:var(--kraft);flex:none}
+.ov-st{margin-left:auto;font:600 11px/1 var(--f-txt);padding:5px 9px;border-radius:999px;background:var(--kraft);color:var(--kraft-ink)}
+.ov-st.plan{background:none;color:var(--kraft);box-shadow:inset 0 0 0 1px var(--kraft)}
 .cal-legend{display:flex;flex-wrap:wrap;gap:6px 14px;margin-top:12px;color:var(--sub);font-size:12.5px}
 .cal-legend i{display:inline-block;width:10px;height:10px;border-radius:3px;margin-right:5px;vertical-align:-1px}
 .cal-plain{flex-basis:100%;color:var(--text)}
